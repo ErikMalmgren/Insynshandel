@@ -12,6 +12,7 @@ dependencies = [
     "yfinance",
     "requests",
     "tzdata>=2026.3",
+    "yahooquery>=2.4.1",
 ]
 
 [project.scripts]

@@ -462,7 +462,7 @@ def _static_export_checks(c: _Checks, conn: sqlite3.Connection) -> None:
         fm = json.loads((s.out_dir / "facts-meta.json").read_text())
         required = {
             "meta.json", "companies.json", "data-quality.json", "facts-meta.json",
-            *(f"facts/{y}.json" for y in fm["years"]),
+            "board.json", *(f"facts/{y}.json" for y in fm["years"]),
         }
         missing = required - set(files)
         c.check(
@@ -472,6 +472,10 @@ def _static_export_checks(c: _Checks, conn: sqlite3.Connection) -> None:
         c.check(
             "the leaderboard's facts reproduce agg_company_period in every window",
             lambda: facts_parity(conn, s.out_dir),
+        )
+        c.check(
+            f"board.json is agg_company_period's {config.BOARD_PERIOD} window, same build as the facts",
+            lambda: board_parity(conn, s.out_dir),
         )
         c.check(
             "no company in facts-meta has market_cap 0 — the 0 sentinel escaped",
@@ -486,7 +490,7 @@ def _static_export_checks(c: _Checks, conn: sqlite3.Connection) -> None:
             # company/{lei}.json is what every company page loads first; the full
             # history lives in company-tx/ and is fetched only on demand. Assert
             # the cap, not its byte-count proxy.
-            "no company file exceeds COMPANY_TX_LIMIT transactions",
+            "no company file exceeds COMPANY_TX_LIMIT transactions, bar the cut-off day",
             lambda: _company_tx_capped(s.out_dir),
         )
         c.check(
@@ -509,19 +513,23 @@ def _static_export_checks(c: _Checks, conn: sqlite3.Connection) -> None:
 
 
 def _company_tx_capped(dist) -> tuple[bool, str]:
-    """The actual worry: a company file carrying full history, not 50 rows."""
+    """The actual worry: a company file carrying full history, not 50 rows.
+    The list may run past the cap only to finish the day the cap lands in —
+    every row from the cap-th on must share one transaction date."""
     import json
 
+    limit = config.COMPANY_TX_LIMIT
     worst_lei, worst_n, over = None, 0, 0
     for f in (dist / "company").glob("*.json"):
-        n = len(json.loads(f.read_text(encoding="utf-8")).get("recent_transactions") or [])
+        rows = json.loads(f.read_text(encoding="utf-8")).get("recent_transactions") or []
+        n = len(rows)
         if n > worst_n:
             worst_lei, worst_n = f.stem, n
-        if n > config.COMPANY_TX_LIMIT:
+        if n > limit and len({t["transaction_date"] for t in rows[limit - 1:]}) > 1:
             over += 1
     if over:
-        return False, f"{over} files over the {config.COMPANY_TX_LIMIT}-transaction cap"
-    return True, f"max {worst_n}/{config.COMPANY_TX_LIMIT} ({worst_lei})"
+        return False, f"{over} files run past the {limit}-transaction cap's day"
+    return True, f"max {worst_n} for a cap of {limit} ({worst_lei})"
 
 
 def _company_tx_complete(dist) -> tuple[bool, str]:
@@ -601,6 +609,44 @@ def facts_parity(conn: sqlite3.Connection, dist) -> tuple[bool, str]:
     if bad:
         return False, f"{len(bad)} mismatches: {'; '.join(bad[:5])}"
     return True, f"{len(meta['windows'])} windows, {meta['row_count']} fact rows"
+
+
+def board_parity(conn: sqlite3.Connection, dist) -> tuple[bool, str]:
+    """board.json is what the leaderboard paints before any fact file arrives,
+    so it must be the same view the facts give: agg_company_period's
+    BOARD_PERIOD window, company by company, from facts-meta.json's build.
+    Money may differ by the per-row rounding to whole SEK, nothing else."""
+    import json
+
+    board = json.loads((dist / "board.json").read_text(encoding="utf-8"))
+    meta = json.loads((dist / "facts-meta.json").read_text(encoding="utf-8"))
+    bad: list[str] = []
+    if board["build"] != meta["build"]:
+        bad.append(f"build {board['build']}, facts-meta is {meta['build']}")
+    window = next(w for w in meta["windows"] if w["period"] == config.BOARD_PERIOD)
+    if (board["period"], board["start"], board["end"]) != (
+            window["period"], window["start"], window["end"]):
+        bad.append(f"window {board['start']}..{board['end']}, "
+                   f"facts-meta says {window['start']}..{window['end']}")
+    got = {e["lei"]: e for e in board["entries"]}
+    want = {
+        r["lei"]: r for r in conn.execute(
+            "SELECT * FROM agg_company_period WHERE period = ?", (config.BOARD_PERIOD,))
+    }
+    if set(got) != set(want):
+        bad.append(f"{len(set(got) ^ set(want))} companies differ")
+    else:
+        for lei, e in got.items():
+            r = want[lei]
+            slack = 0.5 * r["tx_count"] + 1e-6
+            if (e["tx"], e["buyers"], e["sellers"]) != (
+                    r["tx_count"], r["buyer_count"], r["seller_count"]) \
+                    or abs(e["buy"] - r["buy_value_sek"]) > slack \
+                    or abs(e["sell"] - r["sell_value_sek"]) > slack:
+                bad.append(lei)
+    if bad:
+        return False, f"{len(bad)} mismatches: {'; '.join(bad[:5])}"
+    return True, f"{len(got)} companies, {board['rows']} fact rows"
 
 
 def run(*, network: bool = False) -> int:

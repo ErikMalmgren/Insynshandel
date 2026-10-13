@@ -116,7 +116,7 @@ jobs:
           fi
 
       # 4. Rebuild — normalize → refdata → aggregate, in that order.
-      #    FIGI/market-caps run here; --no-marketcaps if yfinance is too flaky
+      #    FIGI/market-caps run here; --no-marketcaps if Yahoo is too flaky
       #    in CI (the site then serves `verification: "unverifiable"`).
       - name: Build
         if: steps.decide.outputs.publish == 'true'

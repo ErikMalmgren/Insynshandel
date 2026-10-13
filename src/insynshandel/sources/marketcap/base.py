@@ -75,8 +75,10 @@ def get_providers(names: list[str] | None = None) -> list[MarketCapProvider]:
     """Instantiate the configured providers, in order (`config.MARKETCAP_PROVIDERS`)."""
     from .manual import ManualProvider
     from .yahoo import YahooProvider
+    from .yahooquery import YahooQueryProvider
 
-    registry = {"yahoo": YahooProvider, "manual": ManualProvider}
+    registry = {"yahooquery": YahooQueryProvider, "yahoo": YahooProvider,
+                "manual": ManualProvider}
     out: list[MarketCapProvider] = []
     for name in names or config.MARKETCAP_PROVIDERS:
         try:

@@ -34,6 +34,8 @@ export const url = {
     /* keyed on the build, so the HTTP cache can never hand a fresh
      * facts-meta.json a year file from an older deploy — see leaderboard.js */
     facts:       (y, build) => `${API_BASE}/facts/${q(y)}.json?b=${q(build)}`,
+    /* the leaderboard's landing view, precomputed — see leaderboard.js */
+    board:       ()    => `${API_BASE}/board.json`,
     companies:   ()    => `${API_BASE}/companies.json`,
     company:     (lei) => `${API_BASE}/company/${q(lei)}.json`,
     companyTx:   (lei) => `${API_BASE}/company-tx/${q(lei)}.json`,

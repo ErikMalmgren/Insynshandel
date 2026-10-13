@@ -63,8 +63,11 @@ RESCAN_DAYS = 90
 
 # ── Reference data ──────────────────────────────────────────────────────────
 # Tried in order, first hit wins. Swapping providers is editing this list.
+# yahooquery prices nearly everything in one batch request; yahoo (yfinance,
+# per symbol) only sees what it missed, and takes over in full if it breaks.
 MARKETCAP_PROVIDERS = [
-    p.strip() for p in os.environ.get("INSYN_MARKETCAP_PROVIDERS", "yahoo,manual").split(",")
+    p.strip()
+    for p in os.environ.get("INSYN_MARKETCAP_PROVIDERS", "yahooquery,yahoo,manual").split(",")
     if p.strip()
 ]
 # Every currency in the register that the Riksbank SWEA API publishes a series
@@ -80,13 +83,13 @@ FX_CURRENCIES = ("USD", "EUR", "GBP", "CAD", "CHF", "NOK", "DKK", "RUB")
 # be forgiven by a catch-all. Add it to FX_CURRENCIES if a series exists, or
 # here (with the date you checked) if one does not.
 FX_NO_SERIES = ("BND", "BSD", "BWP", "SCR", "SVC")
-MARKETCAP_DEGRADED_FLOOR = 0.5                 # success ratio below which a provider is 'degraded'
+MARKETCAP_DEGRADED_FLOOR = 0.5                 # share of addressable companies priced, below which the chain is 'degraded'
 
 # ── Implausible-price guard ─────────────────────────────────────────────────
 # FI sometimes writes a TOTAL amount into the `Pris` column, so volume*price
 # squares it. Peab 2018-03-23 reads 27,993,250 x 240,741,950 SEK = 6.7
 # quadrillion. Unlike the outlier rule this needs no market cap, so it protects
-# the ~80% of companies that have none.
+# the companies that have none (close to half).
 #
 # Instrument types whose `Pris` is genuinely a PER-UNIT price. Debt is absent on
 # purpose: a bond legitimately prices at nominal (1,000,000/unit),
@@ -99,6 +102,9 @@ EQUITY_INSTRUMENT_TYPES = (
     "Teckningsrätt", "Teckningsrätt/Uniträtt", "Interimsaktie", "Depåbevis",
     "Inlösenaktie", "Inlösenrätt",
 )
+# Instrument types that are the company's shares themselves — what a listing
+# (and so a ticker and a market cap) is looked up from.
+SHARE_INSTRUMENT_TYPES = ("Aktie", "Depåbevis", "Kapitalandelsbevis", "")
 # No Swedish share has traded near this. The highest legitimate unit price in
 # the corpus is Mangold at ~5,750 SEK; the lowest bad one is ~12,568. The gap is
 # wide, so the exact value is not delicate.
@@ -133,4 +139,12 @@ POSITION_GROUPS = ("VD", "Vice VD", "CFO", "Ordförande", "Styrelse",
                    "Övrig ledning", "Övrigt")
 
 # ── Static export ───────────────────────────────────────────────────────────
-COMPANY_TX_LIMIT = 50                             # recent transactions per company detail
+# The leaderboard's landing window, precomputed into board.json. Must equal
+# DEFAULT_PRESET in frontend/js/leaderboard.js — the client ignores a board
+# for any other window.
+BOARD_PERIOD = "30d"
+# An unverifiable company with nothing filed for this long is described as
+# probably no longer listed (acquired, merged, delisted) on its page.
+INACTIVE_AFTER_DAYS = 730
+COMPANY_TX_LIMIT = 50                             # recent transactions per company detail,
+                                                  # extended to finish the cut-off day

@@ -21,7 +21,7 @@ FI marknadssok ──► ingest ──► raw_transaction   (append-only, source
                                    │
    Riksbank SWEA ──► refdata fx    │
    OpenFIGI      ──► refdata figi  │
-   yfinance/CSV  ──► refdata marketcaps
+   Yahoo/CSV     ──► refdata marketcaps
                                    │
                               aggregate ──► agg_company_period
                                    │
@@ -32,7 +32,7 @@ FI marknadssok ──► ingest ──► raw_transaction   (append-only, source
 | --- | --- |
 | `ingest` | Fetches the FI export by publication-date window into `raw_transaction`. Rows FI stops returning are marked superseded, never deleted. |
 | `normalize` | Rebuilds `transaction_norm` from the live raw rows: parses dates, numbers and booleans. |
-| `refdata` | FX rates from the Riksbank, ISIN → ticker from OpenFIGI (Nasdaq Stockholm, First North, Spotlight or NGM listing), ISIN → Yahoo symbol from Yahoo's search, market caps from Yahoo (with a manual CSV fallback). |
+| `refdata` | FX rates from the Riksbank, ISIN → ticker from OpenFIGI (Nasdaq Stockholm, First North, Spotlight or NGM listing), ISIN → Yahoo symbol from Yahoo's search, market caps from Yahoo — one batch request through yahooquery, yfinance per symbol for whatever it missed, then a manual CSV. |
 | `aggregate` | Classifies every row (counted, or excluded with a reason), then sums buys and sells per company for the `7d`, `30d`, `90d`, `365d`, `ytd` and `all` windows. |
 | `export-static` | Writes the JSON the frontend reads. The leaderboard gets every row with a sound SEK value, of every nature, and aggregates it in the browser. |
 
@@ -86,7 +86,8 @@ no_lei → not_current → nature_not_counted → volume_unit → unparseable_nu
 - FI's LEI column is not clean. Many rows before 2018 carry no LEI and are
   excluded as `no_lei`. Some LEIs are attached to many unrelated issuers, which
   merges them into one company here.
-- Market caps are missing for most issuers, so most totals are *unverifiable*.
+- Market caps are missing for close to half the issuers, whose totals are
+  *unverifiable*. Their company page says why that is most likely.
 
 ## What this deliberately does not have
 
@@ -130,7 +131,7 @@ uv run insyn build                # normalize → refdata → aggregate
 
 The backfill is rate-limited out of politeness to FI (3 s between requests,
 600 requests per run). If it reports that the request budget was hit, run it
-again to continue. Unauthenticated OpenFIGI and yfinance lookups also take a
+again to continue. Unauthenticated OpenFIGI and Yahoo symbol lookups also take a
 while on the first `build`. Pass `--no-figi` / `--no-marketcaps` to skip them.
 
 To bring a local copy up to date, download `db-latest` again. To fetch the
@@ -204,7 +205,7 @@ All optional.
 | `INSYN_MAX_REQUESTS_PER_RUN` | `600` | FI request budget per run. |
 | `INSYN_USER_AGENT` | `Insynshandel/0.1 (…)` | User agent sent to FI. |
 | `INSYN_RIKSBANK_SPACING_S` | `25` | Delay between Riksbank requests. |
-| `INSYN_MARKETCAP_PROVIDERS` | `yahoo,manual` | Market-cap providers, tried in order. |
+| `INSYN_MARKETCAP_PROVIDERS` | `yahooquery,yahoo,manual` | Market-cap providers, tried in order; each prices only what the earlier ones missed. |
 | `OPENFIGI_API_KEY` | – | Raises the OpenFIGI rate limit (2.4 s → 0.3 s spacing, 10 → 100 ISINs per request). |
 
 Hand-maintained reference data (ticker overrides, the `Karaktär` map, manual

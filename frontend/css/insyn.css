@@ -505,14 +505,49 @@ th[aria-sort="descending"] button::after {
     color: var(--err);
 }
 
-/* Missing market cap. It is the common case, not the edge case: only ~20% of
- * issuers have one, so this has to look deliberate rather than broken. */
+/* Missing market cap. It is the common case, not the edge case: close to
+ * half of issuers have none, so this has to look deliberate rather than broken. */
 .dash {
     color: var(--muted);
 }
 
 .tag-unverifiable {
     color: var(--muted);
+}
+
+/* An inline "why?" under a value. Closed, it is one link-coloured word beside
+ * the value; open, a short note at prose measure. */
+.help {
+    display: inline;
+    margin-left: 1ch;
+}
+
+.help summary {
+    display: inline;
+    color: var(--link);
+    cursor: pointer;
+}
+
+.help summary:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+}
+
+.help[open] {
+    display: block;
+    margin: 0.5rem 0 0;
+    padding: 0.5rem 1ch;
+    max-width: var(--col);
+    border-left: 2px solid var(--rule);
+}
+
+.help p,
+.help ul {
+    margin-bottom: 0.5rem;
+}
+
+.help > :last-child {
+    margin-bottom: 0;
 }
 
 /* The leaderboard's company cell: the name without its legal form, the

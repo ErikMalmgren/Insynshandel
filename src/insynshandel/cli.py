@@ -94,10 +94,10 @@ def _yahoo_progress(quiet: bool):
     )
 
 
-def _print_yahoo(ys: reference.YahooSymbolSummary, prefix: str) -> None:
+def _print_yahoo(ys: reference.YahooSymbolSummary, prefix: str, suffix: str = "") -> None:
     print(f"{prefix}asked={ys.asked} found={ys.found} missing={ys.missing} "
           f"transport_errors={ys.transport_errors}"
-          + (" (stopped early, rest next run)" if ys.gave_up else ""))
+          + (" (stopped early, rest next run)" if ys.gave_up else "") + suffix)
 
 
 def _fx_line(fs: reference.FxSummary) -> str:
@@ -344,40 +344,50 @@ def _cmd_build(args: argparse.Namespace) -> int:
         print("raw_live is empty — run `insyn ingest backfill` first", file=sys.stderr)
         return 1
 
+    # every summary line ends with how long its step took, so the slow step
+    # can be read straight off the workflow log
+    clock = time.monotonic()
+
+    def took() -> str:
+        nonlocal clock
+        now = time.monotonic()
+        dt, clock = now - clock, now
+        return f"  [{dt:.1f}s]"
+
     print("build: normalize")
     ns = normalize.normalize(conn)
     print(f"  {ns.rows_out} rows"
-          + (f", {ns.rows_without_lei} without LEI" if ns.rows_without_lei else ""))
+          + (f", {ns.rows_without_lei} without LEI" if ns.rows_without_lei else "") + took())
 
     print("build: refdata")
     fs = reference.fx(conn, backfill=args.fx_backfill,
                       progress=_fx_progress(args.quiet))
-    print(f"  fx {_fx_line(fs)}")
+    print(f"  fx {_fx_line(fs)}{took()}")
     if args.no_figi:
         print("  figi skipped (--no-figi)")
     else:
         gs = reference.figi(conn, limit=args.figi_limit,
                             progress=_figi_progress(args.quiet))
-        print(f"  figi resolved={gs.resolved} negative={gs.negative}")
+        print(f"  figi resolved={gs.resolved} negative={gs.negative}{took()}")
     cs = reference.build_companies(conn)
-    print(f"  companies {cs.companies} ({cs.with_ticker} with ticker)")
+    print(f"  companies {cs.companies} ({cs.with_ticker} with ticker){took()}")
     if args.no_marketcaps or cs.with_ticker == 0:
         why = "--no-marketcaps" if args.no_marketcaps else "no company has a ticker yet"
         print(f"  marketcaps skipped ({why}) — every company will be 'unverifiable'")
     else:
         _print_yahoo(reference.yahoo_symbols(conn, progress=_yahoo_progress(args.quiet)),
-                     "  yahoo symbols ")
+                     "  yahoo symbols ", took())
         ms = reference.marketcaps(               # degraded => warn, continue
             conn, standalone=False, progress=_marketcap_progress(args.quiet))
-        print(f"  marketcaps written={ms.written}"
-              + (f" DEGRADED {ms.degraded}" if ms.degraded else ""))
+        print(f"  marketcaps written={ms.written} by_provider={ms.by_provider}"
+              + (f" DEGRADED {ms.degraded}" if ms.degraded else "") + took())
 
     print("build: aggregate")
     ag = aggregate.run(conn)
     _print_classify(ag.classify)
     if not ag.classify.ok:
         return 1
-    print(f"  windows {ag.periods}")
+    print(f"  windows {ag.periods}{took()}")
     return 0
 
 
@@ -438,7 +448,7 @@ def build_parser() -> argparse.ArgumentParser:
     bd.add_argument("--figi-limit", type=int, default=None)
     bd.add_argument("--no-figi", action="store_true", help="skip the OpenFIGI step")
     bd.add_argument("--no-marketcaps", action="store_true",
-                    help="skip yfinance (slow/flaky); everything stays 'unverifiable'")
+                    help="skip the Yahoo market caps; everything stays 'unverifiable'")
     bd.add_argument("--quiet", action="store_true",
                     help="no fx/figi/marketcaps progress meter, only the summaries")
 

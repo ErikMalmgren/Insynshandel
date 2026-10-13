@@ -185,16 +185,42 @@ def test_short_name_drops_the_legal_form(name, short):
     assert reads.short_name(name) == short
 
 
+def _spread_over_days(conn, lei, dates):
+    """Re-date `lei`'s rows, newest first, onto `dates` (newest first too), so
+    the order is unchanged. The fixture files the busiest company's rows all
+    on one day, which leaves the cap nothing to cut."""
+    ids = [r[0] for r in conn.execute(
+        "SELECT raw_id FROM transaction_norm WHERE lei = ? "
+        "ORDER BY transaction_date DESC, published_at DESC, raw_id DESC", (lei,))]
+    assert len(ids) == len(dates)
+    conn.executemany("UPDATE transaction_norm SET transaction_date = ? WHERE raw_id = ?",
+                     [(d, i) for i, d in zip(ids, dates)])
+
+
+_FIVE_DAYS = ["2026-04-17", "2026-04-16", "2026-04-16", "2026-04-16", "2026-04-15"]
+
+
 def test_company_detail_caps_transactions_but_reports_total(built, monkeypatch):
-    monkeypatch.setattr(config, "COMPANY_TX_LIMIT", 2)
-    lei = built.execute(
-        "SELECT n.lei FROM transaction_norm n JOIN company c ON c.lei = n.lei "
-        "GROUP BY n.lei ORDER BY COUNT(*) DESC LIMIT 1"
-    ).fetchone()[0]
+    monkeypatch.setattr(config, "COMPANY_TX_LIMIT", 1)
+    lei = _busiest_lei(built)
+    _spread_over_days(built, lei, _FIVE_DAYS)
     d = reads.company_detail(built, lei)
     assert d is not None
-    assert len(d.recent_transactions) <= 2
-    assert d.tx_count_total >= len(d.recent_transactions)
+    assert len(d.recent_transactions) == 1
+    assert d.tx_count_total == 5
+
+
+def test_company_detail_cap_finishes_the_day_it_lands_in(built, monkeypatch):
+    # the page groups a person's rows per day — a cap through the middle of a
+    # day would show half a group
+    monkeypatch.setattr(config, "COMPANY_TX_LIMIT", 2)
+    lei = _busiest_lei(built)
+    _spread_over_days(built, lei, _FIVE_DAYS)
+    recent = reads.company_detail(built, lei).recent_transactions
+    full = reads.company_transactions(built, lei).transactions
+    assert [t.transaction_date for t in recent] == _FIVE_DAYS[:4]
+    assert full[:4] == recent
+    assert full[4].transaction_date < recent[-1].transaction_date
 
 
 def test_company_detail_follows_issuer_alias(built):
@@ -233,6 +259,8 @@ def _busiest_lei(conn):
 def test_company_transactions_is_the_full_history_with_recent_as_prefix(built, monkeypatch):
     monkeypatch.setattr(config, "COMPANY_TX_LIMIT", 2)
     lei = _busiest_lei(built)
+    _spread_over_days(built, lei, ["2026-04-17", "2026-04-16", "2026-04-15",
+                                   "2026-04-14", "2026-04-13"])
     d = reads.company_detail(built, lei)
     full = reads.company_transactions(built, lei)
     assert full.count == len(full.transactions) == d.tx_count_total
@@ -386,3 +414,66 @@ def test_export_flags_a_market_cap_zero_leak(built, tmp_path, monkeypatch):
     monkeypatch.setattr(reads, "facts", poisoned)
     s = export_static.export(built, tmp_path / "dist")
     assert s.warnings
+
+
+def test_unverifiable_reason_says_why_there_is_no_market_cap(built, monkeypatch):
+    monkeypatch.setattr(config, "today", lambda: date(2026, 10, 13))
+    lei = _busiest_lei(built)
+    reason = lambda: reads.company_detail(built, lei).unverifiable_reason
+
+    built.execute("UPDATE transaction_norm SET published_date = '2026-10-01' WHERE lei = ?",
+                  (lei,))
+    built.execute("UPDATE company SET raw_ticker = NULL WHERE lei = ?", (lei,))
+    assert reason() == "no_ticker"
+
+    built.execute("UPDATE company SET raw_ticker = 'ERICB' WHERE lei = ?", (lei,))
+    assert reason() == "no_quote"
+
+    # nothing filed for two years outranks the ticker: a delisted share keeps one
+    built.execute("UPDATE transaction_norm SET published_date = '2024-10-01' WHERE lei = ?",
+                  (lei,))
+    assert reason() == "inactive"
+
+    # no share ISIN outranks everything: there was never a listing to price
+    built.execute("UPDATE transaction_norm SET instrument_type = 'Obligation' WHERE lei = ?",
+                  (lei,))
+    assert reason() == "no_share_isin"
+
+    reference.marketcaps(built, providers=[OneCapProvider(lei, 5.0e9)])
+    d = reads.company_detail(built, lei)
+    assert (d.verification, d.unverifiable_reason) == ("ok", None)
+
+
+def _board_on(built, monkeypatch, tmp_path):
+    """Export with `today` just after the fixture's newest row, so the board's
+    window holds counted rows (the real today leaves it empty)."""
+    newest = built.execute(
+        "SELECT MAX(transaction_date) FROM transaction_norm WHERE is_counted = 1"
+    ).fetchone()[0]
+    monkeypatch.setattr(config, "today", lambda: date.fromisoformat(newest))
+    aggregate.aggregate_periods(built)
+    return export_static.export(built, tmp_path / "dist")
+
+
+def test_board_is_the_default_window_of_the_facts(built, monkeypatch, tmp_path):
+    from insynshandel import doctor
+
+    s = _board_on(built, monkeypatch, tmp_path)
+    board = json.loads((s.out_dir / "board.json").read_text())
+    assert board["period"] == config.BOARD_PERIOD and board["entries"]
+    good, detail = doctor.board_parity(built, s.out_dir)
+    assert good, detail
+    # the board carries no person data, only per-company counts
+    assert "pdmr" not in (s.out_dir / "board.json").read_text()
+
+
+def test_board_parity_catches_a_drifted_board(built, monkeypatch, tmp_path):
+    from insynshandel import doctor
+
+    s = _board_on(built, monkeypatch, tmp_path)
+    path = s.out_dir / "board.json"
+    board = json.loads(path.read_text())
+    board["entries"][0]["tx"] += 1
+    path.write_text(json.dumps(board))
+    good, _ = doctor.board_parity(built, s.out_dir)
+    assert not good

@@ -12,12 +12,16 @@
  * Only the years a range touches are fetched, each once (getJSON caches), so
  * sorting, filtering and re-querying years already loaded issue no request.
  *
+ * The landing view skips all of that: board.json is the default query,
+ * aggregated by the export from the same fact rows, and paints before
+ * facts-meta.json or any year file arrives — see "the landing view" below.
+ *
  * No person name is read here — see the header of insyn.js. A fact row
  * carries a per-company person number and a role-group bitmask, nothing more.
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, moneyCell, mcapCell, pctCell, tickerMatches }
-    from './insyn.js?v=4';
+    from './insyn.js?v=5';
 
 const PRESETS = [
     ['7d',   '7 days'],
@@ -47,7 +51,7 @@ const COLUMNS = [
 
 /* Net descending is the landing state. Ranking by net puts the largest
  * companies on top every time; % mcap is the more telling column but is empty
- * for most issuers. */
+ * for close to half the issuers. */
 const DEFAULT_SORT = { key: 'net', dir: 'desc' };
 
 /* "Shares only": FI's own Aktie, plus the blank type the older filings use —
@@ -144,6 +148,12 @@ function readURL() {
         pickPreset(PRESETS.some(([k]) => k === p) && windows.has(p) ? p : DEFAULT_PRESET);
     }
 
+    readDisplay(q);
+}
+
+/* Sorting and the name filter: display only, so the landing view can apply
+ * them before facts-meta.json has arrived. */
+function readDisplay(q) {
     if (COLUMNS.some((c) => c.key === q.get('s'))) state.key = q.get('s');
     if (q.get('d') === 'asc' || q.get('d') === 'desc') state.dir = q.get('d');
     state.filter = q.get('q') || '';
@@ -162,12 +172,16 @@ function writeURL() {
         if (!set.size) q.append(key, '');
         for (const k of [...set].sort((a, b) => a - b)) q.append(key, names[k]);
     };
-    put('n', state.natures, meta.natures.map((n) => n.name),
-        sameSet(state.natures, defaultNatures()));
-    put('i', state.instruments, meta.instruments.map(instrumentName),
-        state.instruments.size === meta.instruments.length);
-    put('r', state.roles, meta.position_groups,
-        state.roles.size === meta.position_groups.length);
+    /* Before facts-meta.json arrives only the landing view is showing, whose
+     * selections are the defaults — nothing to write. */
+    if (meta) {
+        put('n', state.natures, meta.natures.map((n) => n.name),
+            sameSet(state.natures, defaultNatures()));
+        put('i', state.instruments, meta.instruments.map(instrumentName),
+            state.instruments.size === meta.instruments.length);
+        put('r', state.roles, meta.position_groups,
+            state.roles.size === meta.position_groups.length);
+    }
     if (state.key !== DEFAULT_SORT.key || state.dir !== DEFAULT_SORT.dir) {
         q.set('s', state.key);
         q.set('d', state.dir);
@@ -219,27 +233,31 @@ function aggregate(shards) {
     }
 
     matchedRows = rows;
-    return [...byCompany].map(([ci, a]) => {
-        const co = meta.companies[ci];
-        const net = a.buy - a.sell;
-        return {
-            lei: co.lei,
-            name: co.short_name,
-            fullName: co.name,
-            ticker: co.ticker,
-            net,
-            buy: a.buy,
-            sell: a.sell,
-            tx: a.tx,
-            buyers: a.buyers.size,
-            sellers: a.sellers.size,
-            latest: a.latest,
-            mcap: co.market_cap,
-            /* the export guards market_cap against the 0 sentinel; a 0 that
-             * got through anyway must not divide (mcapCell warns about it) */
-            pct: co.market_cap ? net / co.market_cap : null,
-        };
-    });
+    return [...byCompany].map(([ci, a]) => entry(meta.companies[ci],
+        { ...a, buyers: a.buyers.size, sellers: a.sellers.size }));
+}
+
+/* One board row. `co` is a facts-meta company or a board.json entry — both
+ * carry lei, name, short_name, ticker and market_cap. */
+function entry(co, { buy, sell, tx, buyers, sellers, latest }) {
+    const net = buy - sell;
+    return {
+        lei: co.lei,
+        name: co.short_name,
+        fullName: co.name,
+        ticker: co.ticker,
+        net,
+        buy,
+        sell,
+        tx,
+        buyers,
+        sellers,
+        latest,
+        mcap: co.market_cap,
+        /* the export guards market_cap against the 0 sentinel; a 0 that
+         * got through anyway must not divide (mcapCell warns about it) */
+        pct: co.market_cap ? net / co.market_cap : null,
+    };
 }
 
 async function load() {
@@ -320,7 +338,7 @@ function sortBy(col) {
     render();
 }
 
-/* Missing values sort last in BOTH directions. Roughly 80% of issuers have no
+/* Missing values sort last in BOTH directions. Close to half of issuers have no
  * market cap, and flipping the direction on that column should reorder the
  * companies that have one — not bury them under hundreds of dashes. */
 function compare(a, b) {
@@ -571,6 +589,45 @@ function onQuery() {
     load();
 }
 
+/* ---------- the landing view ----------
+ *
+ * board.json is the default query — the counted natures, every instrument
+ * and role, over DEFAULT_PRESET — aggregated by the export from the same fact
+ * rows, so its numbers are the ones load() would compute. It paints the moment
+ * it arrives; facts-meta.json follows for the controls, and the year files
+ * only once the query changes. It answers that one query only, and only while
+ * its build matches facts-meta.json's — otherwise load() takes over. `insyn
+ * doctor` checks it against agg_company_period. */
+
+/* Nothing in the URL that the board does not hold. Sorting and the name filter
+ * are display only, so they may be anything. */
+function landingURL() {
+    const q = new URLSearchParams(window.location.search);
+    return !['p', 'from', 'to', 'n', 'i', 'r'].some((k) => q.has(k));
+}
+
+/* The query readURL settled on is the board's. */
+function isLanding() {
+    return state.preset === DEFAULT_PRESET
+        && sameSet(state.natures, defaultNatures())
+        && state.instruments.size === meta.instruments.length
+        && state.roles.size === meta.position_groups.length;
+}
+
+function paintBoard(board) {
+    epoch = utc(board.epoch);
+    state.preset = DEFAULT_PRESET;
+    state.from = board.start;
+    state.to = board.end;
+    readDisplay(new URLSearchParams(window.location.search));
+    filterInput.value = state.filter;
+    entries = board.entries.map((e) => entry(e, e));
+    matchedRows = board.rows;
+    markSort();
+    setStatus(statusNode, 'ready', '');
+    render();
+}
+
 async function init() {
     buildHead();
     filterInput.addEventListener('input', () => {
@@ -578,12 +635,21 @@ async function init() {
         writeURL();
         render();
     });
+    /* revalidated, never taken from the HTTP cache unchecked: it decides
+     * which build of the year files is fetched */
+    const metaP = getJSON(url.factsMeta(), { cache: 'no-cache' });
+    const boardP = !landingURL() ? Promise.resolve(null)
+        : getJSON(url.board()).then((board) => {
+            if (board.period !== DEFAULT_PRESET) return null;
+            if (!meta) paintBoard(board);   // first paint, ahead of facts-meta
+            return board;
+        }).catch(() => null);               // no board: load() paints instead
     try {
-        /* revalidated, never taken from the HTTP cache unchecked: it decides
-         * which build of the year files is fetched */
-        meta = await getJSON(url.factsMeta(), { cache: 'no-cache' });
+        meta = await metaP;
     } catch (err) {
-        setStatus(statusNode, 'error', `Could not load the leaderboard: ${err.message}`);
+        setStatus(statusNode, 'error', entries
+            ? `Could not load the filters: ${err.message}`
+            : `Could not load the leaderboard: ${err.message}`);
         return;
     }
     epoch = utc(meta.epoch);
@@ -592,6 +658,11 @@ async function init() {
     buildTabs();
     buildQuery();
     syncControls();
+    const board = await boardP;
+    if (board && board.build === meta.build && isLanding()) {
+        if (!entries) paintBoard(board);
+        return;
+    }
     load();
 }
 

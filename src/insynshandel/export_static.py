@@ -8,6 +8,8 @@ serializing its Pydantic model (:mod:`insynshandel.schemas`).
                                                   and preset windows)
     dist/facts/{year}.json                       (every valued row, columnar —
                                                   the leaderboard aggregates)
+    dist/board.json                              (the leaderboard's landing
+                                                  view, precomputed from facts)
     dist/companies.json                          (lei, name, ticker — no pdmr)
     dist/company/{lei}.json                      (detail + recent tx, capped)
     dist/company-tx/{lei}.json                   (full tx history, compact —
@@ -67,6 +69,7 @@ def export(conn: sqlite3.Connection, out_dir: Path | str) -> ExportSummary:
     _write(out / "facts-meta.json", f.meta, s, indent=None)
     for year in f.years:
         _write(out / "facts" / f"{year.year}.json", year, s, indent=None)
+    _write(out / "board.json", reads.board(f), s, indent=None)
     s.fact_rows = f.meta.row_count
     s.position_unmatched = f.position_unmatched
     # guard: the 0 sentinel must never escape market_cap_current — the
@@ -84,7 +87,7 @@ def export(conn: sqlite3.Connection, out_dir: Path | str) -> ExportSummary:
             continue
         detail = reads.company_detail(conn, lei, windows)
         if detail is not None:
-            _write(out / "company" / f"{lei}.json", detail, s)
+            _write(out / "company" / f"{lei}.json", detail, s, indent=None)
             # unindented: the full history is most of dist/, and nobody reads
             # it by eye
             _write(out / "company-tx" / f"{lei}.json",

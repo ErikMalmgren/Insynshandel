@@ -15,7 +15,7 @@
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, moneyCell, dashCell, stamp, param,
-    tickerMatches } from './insyn.js?v=4';
+    tickerMatches } from './insyn.js?v=5';
 
 /* agg_company_period is written per window only when counted transactions
  * exist there, and the export orders the array alphabetically — '365d', '90d',
@@ -117,6 +117,40 @@ async function renderPicker() {
 
 /* ---------- one company ---------- */
 
+/* Why a company may have no market cap. `unverifiable_reason` is the export's
+ * best guess from the filings alone (reads._unverifiable_reason), so it is
+ * worded as a likelihood — never as a claim about what happened to this
+ * company. */
+const UNVERIFIABLE_WHY = {
+    no_share_isin: 'FI has no share ISIN on file for this issuer — only bonds, warrants or '
+        + 'other instruments. It may never have had listed shares.',
+    inactive: 'Nothing has been filed for this issuer in over two years. It is probably no '
+        + 'longer listed — for example bought out, merged or delisted.',
+    no_ticker: 'No stock-market listing of its shares was found. They may be listed abroad, '
+        + 'unlisted, or on a market the ticker lookup does not cover.',
+    no_quote: 'Its shares have a ticker, but the price source returned no market cap for it. '
+        + 'Some smaller markets are not covered, and a gap can also be temporary.',
+};
+
+function unverifiableHelp(c) {
+    const likely = UNVERIFIABLE_WHY[c.unverifiable_reason];
+    return el('details', { class: 'help' },
+        el('summary', { text: 'why?' }),
+        likely ? el('p', {}, el('strong', { text: 'Likely here: ' }), likely) : null,
+        el('p', { text: 'In general, an issuer has no market cap here when it' }),
+        el('ul', {}, [
+            'is no longer listed — bought out, merged, delisted or bankrupt. FI keeps its old filings;',
+            'never had listed shares — bond issuers and other unlisted companies report too;',
+            'is listed abroad, or on a market the price source does not cover;',
+            'was missed by the ticker lookup or the price source, sometimes only for a day.',
+        ].map((text) => el('li', { text }))),
+        el('p', {},
+            'Its transactions are still counted. Only the check that no single trade is worth '
+            + 'more than the whole company is skipped. ',
+            el('a', { href: 'about.html#unverifiable', text: 'More on the about page' }),
+            '.'));
+}
+
 function facts(c) {
     const dl = el('dl', { class: 'kv' });
     const row = (term, ...value) => {
@@ -130,7 +164,7 @@ function facts(c) {
         ? el('code', { text: c.primary_isin })
         : el('span', { class: 'muted', text: '—' }));
 
-    /* null renders '—', never 0. Only ~20% of issuers have a
+    /* null renders '—', never 0. Close to half of issuers have no
      * market cap, so this is the common case and has to look deliberate. */
     if (c.market_cap === 0) {
         console.warn(`insyn: market_cap sentinel 0 reached the view for ${c.lei} `
@@ -145,9 +179,13 @@ function facts(c) {
                 ? el('span', { class: 'muted', text: ` as of ${c.market_cap_as_of}` })
                 : null);
     }
-    row('Verification', c.verification === 'ok'
-        ? 'ok — values checked against the market cap'
-        : el('span', { class: 'tag-unverifiable', text: 'unverifiable — no market cap for this issuer' }));
+    if (c.verification === 'ok') {
+        row('Verification', 'ok — values checked against the market cap');
+    } else {
+        row('Verification',
+            el('span', { class: 'tag-unverifiable', text: 'unverifiable — no market cap for this issuer' }),
+            unverifiableHelp(c));
+    }
     return dl;
 }
 
@@ -256,18 +294,39 @@ function txRow(t) {
     return tr;
 }
 
-/* Consecutive rows by the same person fold into one run. ADJACENT ONLY, by
- * design: the list stays in date order and a run is a stretch of it — never a
- * per-person bucket gathered from across the list. Runs are cut from whatever
- * the filters left visible, so two stretches split by a hidden row join up. */
-function groupRuns(rows) {
-    const runs = [];
+/* One group per person per transaction date: every row a person filed for
+ * one day folds together, even when another person's rows sit between them
+ * in the list. Never across days — a group's volume and average price must
+ * not mix a split's before and after, and the list must stay in date order.
+ * Within a day, groups follow each person's first row. A row with no person
+ * stays on its own. Groups are cut from whatever the filters left visible. */
+function groupDays(rows) {
+    const groups = [];
+    let day = null;
+    let byPerson = new Map();
     for (const t of rows) {
-        const last = runs[runs.length - 1];
-        if (last && last[0].pdmr === t.pdmr) last.push(t);
-        else runs.push([t]);
+        if (t.transaction_date !== day) {
+            day = t.transaction_date;
+            byPerson = new Map();
+        }
+        let group = t.pdmr ? byPerson.get(t.pdmr) : undefined;
+        if (!group) {
+            group = [];
+            groups.push(group);
+            if (t.pdmr) byPerson.set(t.pdmr, group);
+        }
+        group.push(t);
     }
-    return runs;
+    return groups;
+}
+
+/* The first `n` rows, carried on to the end of the day the cut lands in —
+ * half a day would show half a group. */
+function headRows(rows, n) {
+    let end = Math.min(n, rows.length);
+    while (end > 0 && end < rows.length
+        && rows[end].transaction_date === rows[end - 1].transaction_date) end += 1;
+    return rows.slice(0, end);
 }
 
 /* The value every row of a run shares, or undefined when they differ. */
@@ -332,10 +391,9 @@ function runRow(run, toggle) {
 function runBody(run) {
     if (run.length === 1) return el('tbody', {}, txRow(run[0]));
 
-    /* The list is newest first, so the run's last row is its oldest. */
     const mark = el('span', { class: 'tx-caret', 'aria-hidden': 'true', text: '▸' });
     const toggle = el('button', { type: 'button', class: 'tx-toggle', 'aria-expanded': 'false' },
-        mark, span(run[run.length - 1].transaction_date, run[0].transaction_date));
+        mark, run[0].transaction_date);
 
     const children = run.map((t) => {
         const tr = txRow(t);
@@ -355,7 +413,9 @@ function runBody(run) {
 function transactionList(c) {
     const recent = c.recent_transactions;
     /* The capped list is an exact prefix of company-tx/{lei}.json (doctor
-     * checks it), so it answers any view that needs no row past its end. */
+     * checks it), so it answers any view that needs no row past its end. It
+     * always ends on a whole day: the export finishes the day the cap lands
+     * in. */
     const capped = c.tx_count_total > recent.length;
     const limit = recent.length;
     const oldestRecent = recent.length ? recent[recent.length - 1].transaction_date : '';
@@ -512,10 +572,10 @@ function transactionList(c) {
 
     const untouched = () => !state.from && !state.to && state.variant === null
         && !state.query && !state.expanded;
-    /* The prefix holds every row on or after `from` once its oldest row is
-     * older than `from`. Only the lower bound decides that; the other filters
-     * just narrow what is already complete. */
-    const prefixComplete = () => !capped || (state.from !== '' && oldestRecent < state.from);
+    /* The prefix holds every row on or after `from` once its oldest day is
+     * `from` or older — that day is whole. Only the lower bound decides that;
+     * the other filters just narrow what is already complete. */
+    const prefixComplete = () => !capped || (state.from !== '' && oldestRecent <= state.from);
 
     function describe(shown, total, counted) {
         const parts = [];
@@ -554,10 +614,10 @@ function transactionList(c) {
         const rows = source.filter(matcher());
         const total = partial ? c.tx_count_total : rows.length;
         const counted = partial ? c.tx_counted_total : rows.filter((t) => t.is_counted).length;
-        const shown = state.expanded ? rows : rows.slice(0, limit);
+        const shown = state.expanded ? rows : headRows(rows, limit);
 
         note.textContent = describe(shown.length, total, counted);
-        const bodies = groupRuns(shown).map(runBody);
+        const bodies = groupDays(shown).map(runBody);
         if (!bodies.length) {
             const why = state.from && state.to && state.from > state.to
                 ? 'The from date is after the to date.'
@@ -600,12 +660,15 @@ async function renderCompany(lei) {
     document.title = `${c.name} — insyn.malmgren.dev`;
 
     const list = transactionList(c);
-    detailNode.append(
+    /* variants() is null for a single-name issuer, and append() would print
+     * that as the text "null". */
+    detailNode.append(...[
         facts(c),
         variants(c, list.pickVariant),
         periods(c),
         list.node,
-        el('p', { class: 'prose muted', text: `Computed ${stamp(c.computed_at)}.` }));
+        el('p', { class: 'prose muted', text: `Computed ${stamp(c.computed_at)}.` }),
+    ].filter(Boolean));
 }
 
 const lei = param('lei');

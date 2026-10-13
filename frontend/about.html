@@ -8,8 +8,10 @@
 <meta name="description" content="What this dataset is, how far back it goes, which transactions are counted, how they are converted to SEK, and which rows are implausible enough to report.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230d1117'/%3E%3Ctext x='1.5' y='12.5' font-family='monospace' font-size='13' fill='%237ee787'%3E%3E%3C/text%3E%3C/svg%3E">
 <link rel="canonical" href="https://insyn.malmgren.dev/about.html">
-<link rel="stylesheet" href="/css/insyn.css?v=4">
-<script type="module" src="/js/about.js?v=4"></script>
+<link rel="stylesheet" href="/css/insyn.css?v=5">
+<!-- fetched alongside the page script, not after it: every page script imports it -->
+<link rel="modulepreload" href="/js/insyn.js?v=5">
+<script type="module" src="/js/about.js?v=5"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -111,9 +113,17 @@ followed from one company to the next. The register is
 public so that a company's insider trading can be scrutinised; assembling it into a
 profile of an individual is a different thing, and this site does not do it.</p>
 
-<p class="prose">Market cap is missing for most issuers. It is used only to sanity-check values, so a
-company without one is marked <em>unverifiable</em> and still counted — never silently
-dropped, and never shown as a market cap of zero.</p>
+<p class="prose" id="unverifiable">Market cap is missing for close to half of the issuers. It is
+used only to sanity-check values, so a company without one is marked <em>unverifiable</em>
+and still counted — never silently dropped, and never shown as a market cap of zero. What
+is skipped is the check that no single trade is worth more than the whole company.</p>
+
+<p class="prose">An issuer usually has no market cap because it is no longer listed (bought
+out, merged, delisted or bankrupt — FI keeps its old filings), because it never had listed
+shares (bond issuers and other unlisted companies report too), because its shares trade
+abroad or on a market the price source does not cover, or because the ticker lookup or the
+price source missed it, sometimes only for a day. Each company page gives its most likely
+reason, guessed from the filings alone.</p>
 </section>
 
 <section>

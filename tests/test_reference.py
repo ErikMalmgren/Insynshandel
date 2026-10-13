@@ -570,6 +570,97 @@ def test_yahoo_progress_silent_when_nothing_is_addressable():
     assert ticks == []                 # a 0/0 tick would divide by zero in the ETA
 
 
+def _yq_companies():
+    from insynshandel.sources.marketcap import Company
+
+    return [
+        Company("L1", "One AB", None, None, None, None, symbols={"yahoo": "ONE-B.ST"}),
+        Company("L2", "Two AB", None, None, None, None, symbols={"yahoo": "ONE-B.ST"}),
+        Company("L3", "Three AB", None, None, None, None, symbols={"yahoo": "THREE.ST"}),
+        Company("L4", "Four AB", None, None, None, None),                 # no symbol
+    ]
+
+
+def test_yahooquery_prices_the_batch_answer(monkeypatch):
+    import yahooquery
+
+    from insynshandel.sources.marketcap.yahooquery import YahooQueryProvider
+
+    asked: list[list[str]] = []
+
+    class FakeTicker:
+        def __init__(self, symbols, **kw):
+            asked.append(list(symbols))
+            self.quotes = {"ONE-B.ST": {"marketCap": 2e9, "currency": "EUR"},
+                           "THREE.ST": {"regularMarketPrice": 1.0}}   # no marketCap
+
+    monkeypatch.setattr(yahooquery, "Ticker", FakeTicker)
+    ticks: list[tuple[int, int]] = []
+    quotes, failures = YahooQueryProvider().fetch(
+        _yq_companies(), progress=lambda d, t: ticks.append((d, t)))
+
+    assert asked == [["ONE-B.ST", "THREE.ST"]]          # one request, each symbol once
+    assert {(q.lei, q.market_cap, q.currency, q.source) for q in quotes} == {
+        ("L1", 2e9, "EUR", "yahooquery"), ("L2", 2e9, "EUR", "yahooquery")}
+    assert {f.lei: f.symbol for f in failures} == {"L3": "THREE.ST", "L4": None}
+    assert ticks == [(3, 3)]
+
+
+@pytest.mark.parametrize("answer", ["No data found", {"error": "HTTP 404 Not Found."}])
+def test_yahooquery_failed_request_is_no_quotes_not_an_exception(monkeypatch, answer):
+    import yahooquery
+
+    from insynshandel.sources.marketcap.yahooquery import YahooQueryProvider
+
+    class FakeTicker:
+        def __init__(self, symbols, **kw):
+            self.quotes = answer
+
+    monkeypatch.setattr(yahooquery, "Ticker", FakeTicker)
+    quotes, failures = YahooQueryProvider().fetch(_yq_companies())
+    assert quotes == []
+    assert len(failures) == 4
+
+
+def test_fallback_prices_what_the_batch_missed_and_is_not_degraded(companies_built):
+    leis = [r["lei"] for r in companies_built.execute("SELECT lei FROM company LIMIT 8")]
+    caps = {lei: (1e9, "SEK") for lei in leis}
+    batch = DictProvider("batch", dict(list(caps.items())[:6]))
+    fallback = DictProvider("fallback", caps)
+    s = reference.marketcaps(companies_built, providers=[batch, fallback], standalone=True)
+    assert s.by_provider == {"batch": 6, "fallback": 2}
+    assert s.written == 8 and not s.degraded
+
+
+def test_a_dead_batch_provider_is_not_degraded_when_the_fallback_covers(companies_built):
+    leis = [r["lei"] for r in companies_built.execute("SELECT lei FROM company LIMIT 8")]
+    caps = {lei: (1e9, "SEK") for lei in leis}
+
+    class DeadBatch(DictProvider):
+        def fetch(self, companies, *, progress=None):
+            return [], [FetchFailure(c.lei, c.lei, "outage") for c in companies]
+
+    s = reference.marketcaps(
+        companies_built, providers=[DeadBatch("batch", caps), DictProvider("fallback", caps)],
+        standalone=True)
+    assert s.by_provider == {"batch": 0, "fallback": 8}
+    assert not s.degraded
+
+
+def test_the_chain_is_degraded_when_too_little_is_priced(companies_built):
+    leis = [r["lei"] for r in companies_built.execute("SELECT lei FROM company LIMIT 8")]
+
+    class Addresses(DictProvider):     # can address every company, prices only `caps`
+        def symbol_for(self, company):
+            return company.lei if company.lei in leis else None
+
+    p = Addresses("p", {leis[0]: (1e9, "SEK")})
+    s = reference.marketcaps(companies_built, providers=[p])
+    assert s.degraded == ["1/8 priced ({'p': 1})"]
+    with pytest.raises(SystemExit):
+        reference.marketcaps(companies_built, providers=[p], standalone=True)
+
+
 def test_total_failure_writes_no_rows(companies_built):
     class Dead:
         name = "dead"

@@ -13,7 +13,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 from typing import NamedTuple
 
 from . import config, positions, schemas
@@ -68,8 +68,6 @@ def meta(conn: sqlite3.Connection) -> schemas.Meta:
 
     longest = cur = 0
     prev = None
-    from datetime import timedelta
-
     for iso in missing_days:
         d = date.fromisoformat(iso)
         cur = cur + 1 if prev is not None and d == prev + timedelta(days=1) else 1
@@ -253,6 +251,52 @@ def facts(conn: sqlite3.Connection,
     return Facts(meta, years, roles.unmatched)
 
 
+# ── board.json ─────────────────────────────────────────────────────────────
+def board(f: Facts) -> schemas.Board:
+    """The default selection — the counted natures, every instrument and role —
+    over config.BOARD_PERIOD, aggregated from the fact rows the way
+    leaderboard.js aggregates them: the same rounded values, so the numbers
+    are identical to what the browser would compute from the year files."""
+    m = f.meta
+    epoch = date.fromisoformat(m.epoch)
+    w = next(w for w in m.windows if w.period == config.BOARD_PERIOD)
+    lo = (date.fromisoformat(w.start) - epoch).days
+    hi = (date.fromisoformat(w.end) - epoch).days
+    direction = [n.direction if n.default else None for n in m.natures]
+
+    acc: dict[int, dict] = {}
+    rows = 0
+    for y in f.years:
+        for d, c, p, n, v in zip(y.d, y.c, y.p, y.n, y.v, strict=True):
+            sign = direction[n]
+            if sign is None or not lo <= d <= hi:
+                continue
+            a = acc.setdefault(c, {"buy": 0, "sell": 0, "tx": 0, "latest": d,
+                                   "buyers": set(), "sellers": set()})
+            a["tx"] += 1
+            rows += 1
+            a["latest"] = max(a["latest"], d)
+            if sign > 0:
+                a["buy"] += v
+                if p >= 0:
+                    a["buyers"].add(p)
+            elif sign < 0:
+                a["sell"] += v
+                if p >= 0:
+                    a["sellers"].add(p)
+
+    entries = []
+    for c, a in sorted(acc.items()):
+        co = m.companies[c]
+        entries.append(schemas.BoardEntry(
+            lei=co.lei, name=co.name, short_name=co.short_name, ticker=co.ticker,
+            market_cap=co.market_cap, buy=a["buy"], sell=a["sell"], tx=a["tx"],
+            buyers=len(a["buyers"]), sellers=len(a["sellers"]), latest=a["latest"],
+        ))
+    return schemas.Board(build=m.build, epoch=m.epoch, period=w.period, start=w.start,
+                         end=w.end, rows=rows, entries=entries, computed_at=m.computed_at)
+
+
 # ── companies.json ─────────────────────────────────────────────────────────
 def company_index(conn: sqlite3.Connection) -> schemas.CompanyIndex:
     """Complete company index (the client sorts and filters)."""
@@ -307,6 +351,54 @@ def _tx(r: sqlite3.Row) -> schemas.CompanyTransaction:
         price=r["price"], currency=r["currency"], gross_value_sek=r["gross_value_sek"],
         verification=r["verification"] or "", exclude_reason=r["exclude_reason"],
     )
+
+
+def _recent(conn: sqlite3.Connection, lei: str) -> list[sqlite3.Row]:
+    """The newest COMPANY_TX_LIMIT rows, plus the rest of the day the cap lands
+    in. The page groups a person's rows per day, and a day cut in half would
+    show half a group. Taking every row dated on or after the cut-off row's
+    date keeps the list an exact prefix of the full history under _TX_ORDER."""
+    cut = conn.execute(
+        f"SELECT transaction_date {_TX_FROM} {_TX_ORDER} LIMIT 1 OFFSET :off",
+        {"lei": lei, "off": config.COMPANY_TX_LIMIT - 1},
+    ).fetchone()
+    if cut is None or cut["transaction_date"] is None:
+        return conn.execute(
+            f"SELECT {_TX_COLS} {_TX_FROM} {_TX_ORDER} LIMIT :limit",
+            {"lei": lei, "limit": config.COMPANY_TX_LIMIT},
+        ).fetchall()
+    return conn.execute(
+        f"SELECT {_TX_COLS} {_TX_FROM} AND transaction_date >= :cut {_TX_ORDER}",
+        {"lei": lei, "cut": cut["transaction_date"]},
+    ).fetchall()
+
+
+# Why a company has no market cap, as far as the data can tell. The company
+# page words each one in its help box. First match wins:
+#   no_share_isin  FI has no share ISIN for it — bonds, warrants and the like
+#   inactive       nothing filed for INACTIVE_AFTER_DAYS — likely no longer
+#                  listed (acquired, merged, delisted)
+#   no_ticker      filing, but no listing of its shares was found
+#   no_quote       a ticker, but the price source returned no market cap
+_SHARES_SQL = ", ".join(f"'{t}'" for t in config.SHARE_INSTRUMENT_TYPES)
+
+
+def _unverifiable_reason(conn: sqlite3.Connection, lei: str,
+                         ticker: str | None) -> str | None:
+    r = conn.execute(
+        "SELECT COUNT(*) n, MAX(published_date) last, "
+        f"SUM(COALESCE(instrument_type, '') IN ({_SHARES_SQL}) AND isin <> '') shares "
+        f"{_TX_FROM}",
+        {"lei": lei},
+    ).fetchone()
+    if not r["n"]:
+        return None   # an alias folded into another company: it has no rows of its own
+    if not r["shares"]:
+        return "no_share_isin"
+    horizon = config.today() - timedelta(days=config.INACTIVE_AFTER_DAYS)
+    if r["last"] < horizon.isoformat():
+        return "inactive"
+    return "no_quote" if ticker else "no_ticker"
 
 
 def period_windows(conn: sqlite3.Connection) -> list[schemas.PeriodWindow]:
@@ -365,18 +457,18 @@ def company_detail(
     total = conn.execute(
         f"SELECT COUNT(*) n, COALESCE(SUM(is_counted), 0) k {_TX_FROM}", {"lei": lei}
     ).fetchone()
-    recent = conn.execute(
-        f"SELECT {_TX_COLS} {_TX_FROM} {_TX_ORDER} LIMIT :limit",
-        {"lei": lei, "limit": config.COMPANY_TX_LIMIT},
-    ).fetchall()
+    recent = _recent(conn, lei)
 
+    ticker = _ticker(co["raw_ticker"], co["figi_name"], co["yahoo_symbol"])
+    verified = mc is not None and mc["market_cap_sek"] is not None
     return schemas.CompanyDetail(
         lei=co["lei"], name=co["display_name"] or co["lei"],
-        ticker=_ticker(co["raw_ticker"], co["figi_name"], co["yahoo_symbol"]),
+        ticker=ticker,
         primary_isin=co["primary_isin"],
         market_cap=mc["market_cap_sek"] if mc else None,
         market_cap_as_of=mc["as_of"] if mc else None,
-        verification="ok" if (mc and mc["market_cap_sek"] is not None) else "unverifiable",
+        verification="ok" if verified else "unverifiable",
+        unverifiable_reason=None if verified else _unverifiable_reason(conn, lei, ticker),
         name_variants=variants, periods=periods,
         windows=windows if windows is not None else period_windows(conn),
         tx_count_total=total["n"], tx_counted_total=total["k"],

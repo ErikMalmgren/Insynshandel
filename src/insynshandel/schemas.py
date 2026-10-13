@@ -11,6 +11,8 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 Verification = str  # 'ok' | 'unverifiable'  (never 'outlier' at company level)
+# why a company is unverifiable — see reads._unverifiable_reason
+UnverifiableReason = str  # 'no_share_isin' | 'inactive' | 'no_ticker' | 'no_quote'
 
 
 class Meta(BaseModel):
@@ -97,12 +99,14 @@ class CompanyDetail(BaseModel):
     market_cap: float | None
     market_cap_as_of: str | None
     verification: Verification
+    unverifiable_reason: UnverifiableReason | None   # None when verified
     name_variants: list[NameVariant]
     periods: list[CompanyPeriod]
     windows: list[PeriodWindow]
     tx_count_total: int
     tx_counted_total: int   # of tx_count_total, how many are counted
-    # the newest COMPANY_TX_LIMIT rows — an exact prefix of company-tx/{lei}.json
+    # the newest COMPANY_TX_LIMIT rows plus the rest of the day the cap lands
+    # in — an exact prefix of company-tx/{lei}.json
     recent_transactions: list[CompanyTransaction]
     computed_at: str
 
@@ -193,4 +197,34 @@ class FactsYear(BaseModel):
     i: list[int]           # FactsMeta.instruments index
     r: list[int]           # role-group bitmask, bit k = position_groups[k]
     v: list[int]           # gross value, whole SEK (always >= 0)
+    computed_at: str
+
+
+class BoardEntry(BaseModel):
+    lei: str
+    name: str
+    short_name: str
+    ticker: str | None
+    market_cap: float | None
+    buy: int               # whole SEK, summed from the rounded fact rows
+    sell: int
+    tx: int
+    buyers: int
+    sellers: int
+    latest: int            # newest transaction date, days since Board.epoch
+
+
+class Board(BaseModel):
+    """board.json — the leaderboard's landing view (the default selection over
+    config.BOARD_PERIOD), aggregated from the fact rows exactly as the browser
+    would, so the first paint needs neither facts-meta.json nor a year file.
+    `build` is the facts build it came from; the client uses it only while
+    that matches facts-meta.json."""
+    build: str
+    epoch: str
+    period: str
+    start: str
+    end: str
+    rows: int              # fact rows that matched
+    entries: list[BoardEntry]
     computed_at: str

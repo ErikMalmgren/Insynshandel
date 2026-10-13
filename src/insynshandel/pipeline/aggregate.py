@@ -49,7 +49,7 @@ def _implausible_price(row, fx_rate: float, gross_sek: float) -> bool:
     Two arms, both needed. The type gate alone misses a bond whose nominal was
     written into both columns; `volume == price` alone misses an equity row
     where only `Pris` is wrong. Deliberately independent of market cap — it is
-    the only encoding guard the ~80% of companies without one ever get.
+    the only encoding guard the companies without one ever get.
     """
     if (row["instrument_type"] in config.EQUITY_INSTRUMENT_TYPES
             and row["price"] * fx_rate > config.MAX_EQUITY_UNIT_PRICE_SEK):

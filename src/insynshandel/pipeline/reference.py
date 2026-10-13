@@ -140,8 +140,7 @@ FIGI_RESOLVER_VERSION = 2
 # FI instrument types that can be a company's listed share ('' = 2016–2018 rows,
 # which carry no type). BTA, warrants, options, bonds and swaps never carry the
 # company's ticker; asking about them only burns the rate limit.
-_SHARE_TYPES = ("Aktie", "Depåbevis", "Kapitalandelsbevis", "")
-_SHARE_TYPES_SQL = ", ".join(f"'{t}'" for t in _SHARE_TYPES)
+_SHARE_TYPES_SQL = ", ".join(f"'{t}'" for t in config.SHARE_INSTRUMENT_TYPES)
 _HOME_EXCH_SQL = ", ".join(f"'{e}'" for e in openfigi.HOME_EXCH)
 
 
@@ -466,8 +465,9 @@ def marketcaps(
         return s
     fxt = FxTable.load(conn)
     remaining = {c.lei: c for c in companies}
+    chain = providers or get_providers()
 
-    for provider in providers or get_providers():
+    for provider in chain:
         if not remaining:
             break
         batch = list(remaining.values())
@@ -481,12 +481,6 @@ def marketcaps(
         quotes, failures = provider.fetch(batch, progress=tick)
         s.by_provider[provider.name] = len(quotes)
         s.failures += len(failures)
-        # denominator = companies this provider CAN address, not every unpriced one
-        addressable = sum(1 for c in batch if provider.symbol_for(c) is not None)
-        if addressable > 5:
-            ratio = len(quotes) / addressable
-            if ratio < config.MARKETCAP_DEGRADED_FLOOR:
-                s.degraded.append(f"{provider.name} {len(quotes)}/{addressable}")
 
         with immediate(conn):
             for q in quotes:
@@ -502,6 +496,15 @@ def marketcaps(
                 )
                 remaining.pop(q.lei, None)
                 s.written += 1
+
+    # Judged on the whole chain, not per provider: a batch provider that
+    # returns nothing is not degraded when the next one prices everything it
+    # missed, and the fallback only ever sees the hard cases. Denominator =
+    # companies some provider CAN address, not every company.
+    addressable = sum(1 for c in companies
+                      if any(p.symbol_for(c) is not None for p in chain))
+    if addressable > 5 and s.written / addressable < config.MARKETCAP_DEGRADED_FLOOR:
+        s.degraded.append(f"{s.written}/{addressable} priced ({s.by_provider})")
 
     if s.degraded:
         log.error("market-cap providers degraded: %s", "; ".join(s.degraded))
