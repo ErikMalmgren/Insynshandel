@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark light">
+<title>not counted — insyn.malmgren.dev</title>
+<meta name="description" content="Which transactions are left out of the totals and why, and every row excluded because its value cannot be believed, each linked back to Finansinspektionen.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230d1117'/%3E%3Ctext x='1.5' y='12.5' font-family='monospace' font-size='13' fill='%237ee787'%3E%3E%3C/text%3E%3C/svg%3E">
+<link rel="canonical" href="https://insyn.malmgren.dev/excluded.html">
+<link rel="stylesheet" href="/css/insyn.css?v=6">
+<!-- fetched alongside the page script, not after it: every page script imports it -->
+<link rel="modulepreload" href="/js/insyn.js?v=6">
+<script type="module" src="/js/excluded.js?v=6"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="wrap-wide">
+<!-- NAV: duplicated on every page. Change here == change in every .html file. -->
+<nav class="nav" aria-label="Main">
+<a href="/">leaderboard</a> <a href="/transactions.html">transactions</a> <a href="/company.html">company</a> <a href="/about.html">about</a> <a href="https://www.malmgren.dev/">malmgren.dev</a>
+</nav>
+
+<main id="main">
+
+<h1 class="page-title">not counted</h1>
+
+<p class="lede prose">Not every filed row moves the totals. Each one left out has a recorded
+reason — the first rule it failed, in the order below. How the rules are chosen is on the
+<a href="/about.html">about</a> page.</p>
+
+<p class="status" id="status" role="status" data-state="loading">Loading…</p>
+
+<section>
+<h2 class="section-head">by reason</h2>
+<div id="reasons"></div>
+</section>
+
+<section>
+<h2 class="section-head">values not believed</h2>
+
+<p class="prose">These rows are excluded whatever their transaction type, because their
+value cannot be right: FI wrote a total into the price column, or the trade is worth more
+than the whole company. No leaderboard filter adds them back. Each links to the same search
+at Finansinspektionen, so the filed row can be read as FI published it.</p>
+
+<div class="controls">
+    <div class="tabs" id="suspect-tabs" role="group" aria-label="Reason"></div>
+    <div class="filter">
+        <label for="filter">filter</label>
+        <input type="search" id="filter" name="q" autocomplete="off"
+               placeholder="company" spellcheck="false">
+    </div>
+</div>
+
+<div class="scroller">
+<table id="suspects">
+    <caption id="suspects-caption"></caption>
+    <thead><tr>
+        <th scope="col">company</th>
+        <th scope="col">date</th>
+        <th scope="col">nature</th>
+        <th scope="col" class="opt">instrument</th>
+        <th scope="col" class="num opt">volume</th>
+        <th scope="col" class="num opt">price</th>
+        <th scope="col" class="opt">ccy</th>
+        <th scope="col" class="num">value SEK</th>
+        <th scope="col" class="num opt">market cap</th>
+        <th scope="col">why</th>
+        <th scope="col" class="opt">source</th>
+    </tr></thead>
+    <tbody id="suspects-body"></tbody>
+</table>
+</div>
+</section>
+
+</main>
+
+</div>
+</body>
+</html>

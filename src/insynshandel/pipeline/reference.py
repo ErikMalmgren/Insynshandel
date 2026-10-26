@@ -15,12 +15,16 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from typing import TYPE_CHECKING
 
 from .. import config
 from ..db import immediate
 from ..sources import openfigi, riksbank
-from ..sources.marketcap import Company, get_providers
+from ..sources.marketcap import Company, MarketCapQuote, get_providers
 from ..sources.marketcap import yahoo as yahoo_source
+
+if TYPE_CHECKING:
+    from .fx import FxTable
 
 log = logging.getLogger(__name__)
 
@@ -453,6 +457,20 @@ def _companies(conn: sqlite3.Connection) -> list[Company]:
     ]
 
 
+# Quote currencies in minor units: Yahoo prices a London listing in pence.
+_MINOR_UNITS = {"GBp": ("GBP", 100.0), "GBX": ("GBP", 100.0)}
+
+
+def _price_sek(fxt: FxTable, q: MarketCapQuote) -> float | None:
+    """The quote's share price in SEK, or None when it has none or its
+    currency has no rate — never a guess."""
+    if not q.price:
+        return None
+    currency, per_unit = _MINOR_UNITS.get(q.currency, (q.currency, 1.0))
+    hit = fxt.rate(currency, q.as_of)
+    return q.price / per_unit * hit.sek_per_unit if hit else None
+
+
 def marketcaps(
     conn: sqlite3.Connection, *, providers: list | None = None, standalone: bool = False,
     progress: MarketCapProgress | None = None,
@@ -488,11 +506,14 @@ def marketcaps(
                 mc_sek = q.market_cap * hit.sek_per_unit if hit else 0.0
                 conn.execute(
                     "INSERT INTO market_cap (lei, as_of, market_cap, currency, "
-                    "market_cap_sek, source) VALUES (?,?,?,?,?,?) "
+                    "market_cap_sek, source, price, price_currency, price_sek) "
+                    "VALUES (?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(lei, as_of) DO UPDATE SET market_cap=excluded.market_cap, "
                     "currency=excluded.currency, market_cap_sek=excluded.market_cap_sek, "
-                    "source=excluded.source",
-                    (q.lei, q.as_of, q.market_cap, q.currency, max(mc_sek, 0.0), q.source),
+                    "source=excluded.source, price=excluded.price, "
+                    "price_currency=excluded.price_currency, price_sek=excluded.price_sek",
+                    (q.lei, q.as_of, q.market_cap, q.currency, max(mc_sek, 0.0), q.source,
+                     q.price, q.currency if q.price else None, _price_sek(fxt, q)),
                 )
                 remaining.pop(q.lei, None)
                 s.written += 1

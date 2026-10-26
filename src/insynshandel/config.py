@@ -83,6 +83,11 @@ FX_CURRENCIES = ("USD", "EUR", "GBP", "CAD", "CHF", "NOK", "DKK", "RUB")
 # be forgiven by a catch-all. Add it to FX_CURRENCIES if a series exists, or
 # here (with the date you checked) if one does not.
 FX_NO_SERIES = ("BND", "BSD", "BWP", "SCR", "SVC")
+# Series the Riksbank stopped publishing: a row dated after the last rate is
+# `no_fx_series` too, never valued at a forward-filled rate years stale (which
+# would also fail doctor's 7-day check with advice that cannot fix it). RUB's
+# last SWEA rate is 2022-03-25. Rows on or before the date keep their rate.
+FX_SERIES_END = {"RUB": "2022-03-25"}
 MARKETCAP_DEGRADED_FLOOR = 0.5                 # share of addressable companies priced, below which the chain is 'degraded'
 
 # ── Implausible-price guard ─────────────────────────────────────────────────
@@ -146,5 +151,9 @@ BOARD_PERIOD = "30d"
 # An unverifiable company with nothing filed for this long is described as
 # probably no longer listed (acquired, merged, delisted) on its page.
 INACTIVE_AFTER_DAYS = 730
+# A share price older than this is not shipped: the leaderboard's price change
+# would be against a stale quote (a company whose fetch has been failing keeps
+# its last market_cap row).
+PRICE_MAX_AGE_DAYS = 7
 COMPANY_TX_LIMIT = 50                             # recent transactions per company detail,
                                                   # extended to finish the cut-off day

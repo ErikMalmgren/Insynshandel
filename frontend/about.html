@@ -5,17 +5,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="dark light">
 <title>about the data — insyn.malmgren.dev</title>
-<meta name="description" content="What this dataset is, how far back it goes, which transactions are counted, how they are converted to SEK, and which rows are implausible enough to report.">
+<meta name="description" content="What this dataset is, how far back it goes, which transactions are counted, how they are converted to SEK, and how companies are identified.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230d1117'/%3E%3Ctext x='1.5' y='12.5' font-family='monospace' font-size='13' fill='%237ee787'%3E%3E%3C/text%3E%3C/svg%3E">
 <link rel="canonical" href="https://insyn.malmgren.dev/about.html">
-<link rel="stylesheet" href="/css/insyn.css?v=5">
+<link rel="stylesheet" href="/css/insyn.css?v=6">
 <!-- fetched alongside the page script, not after it: every page script imports it -->
-<link rel="modulepreload" href="/js/insyn.js?v=5">
-<script type="module" src="/js/about.js?v=5"></script>
+<link rel="modulepreload" href="/js/insyn.js?v=6">
+<script type="module" src="/js/about.js?v=6"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <div class="wrap-wide">
+<!-- NAV: duplicated on every page. Change here == change in every .html file. -->
+<nav class="nav" aria-label="Main">
+<a href="/">leaderboard</a> <a href="/transactions.html">transactions</a> <a href="/company.html">company</a> <a href="/about.html" aria-current="page">about</a> <a href="https://www.malmgren.dev/">malmgren.dev</a>
+</nav>
+
 <main id="main">
 
 <h1 class="page-title">about</h1>
@@ -25,7 +30,7 @@ responsibilities filed with <strong>Finansinspektionen</strong>, the Swedish fin
 supervisory authority, under MAR article 19. The register is public. This site fetches it,
 converts it to one currency, and adds up what insiders bought and sold per company.</p>
 
-<p class="status" id="status" role="status" data-state="loading">Loading coverage and data quality…</p>
+<p class="status" id="status" role="status" data-state="loading">Loading coverage…</p>
 
 <!-- Rendered only when unmapped_natures is non-empty, which is never in a
      healthy build. -->
@@ -67,6 +72,10 @@ categories. FI sometimes writes a <em>total</em> into the price column instead o
 price; unguarded, about 180 such rows carry almost all of the money on the site. And a
 report that has been amended or withdrawn is superseded rather than deleted, so only the
 current version of each report is counted.</p>
+
+<p class="prose">Every excluded row is counted by its reason, and the rows excluded because
+their value cannot be believed are listed one by one, on the
+<a href="/excluded.html">not counted</a> page.</p>
 </section>
 
 <section>
@@ -95,28 +104,21 @@ the last twelve months, because companies rename and the LEI does not.</p>
 <p class="prose">FI's own LEI values are not clean. Some rows carry none — that is common before 2018 and
 essentially absent after it — and those rows are excluded rather than lumped into a bucket
 of their own. Worse, some rows carry the <em>wrong</em> LEI: a single value can appear
-against hundreds of unrelated issuers, which merges them into one row here. The count of
-ISINs filed under more than one LEI is reported below as a measure of how much of this
-there is.</p>
+against hundreds of unrelated issuers, which merges them into one row here.</p>
+
+<!-- filled from meta.json's contested_isin_count -->
+<p class="prose muted" id="contested" hidden></p>
 </section>
 
 <section>
-<h2 class="section-head">what is deliberately missing</h2>
+<h2 class="section-head">market caps</h2>
 
-<p class="prose">There is <strong>no person index</strong>. Names appear on a company's own transaction
-list, exactly as FI publishes them, and nowhere else. That list can be searched, names
-included — FI's own search finds filings by person name too — but there is no person page,
-no search across companies, and no name column on the leaderboard. The leaderboard can be
-narrowed by role (VD, CFO, board…) and counts how many different people bought or sold,
-but it never sees a name: people are numbered within each company, so nobody can be
-followed from one company to the next. The register is
-public so that a company's insider trading can be scrutinised; assembling it into a
-profile of an individual is a different thing, and this site does not do it.</p>
-
-<p class="prose" id="unverifiable">Market cap is missing for close to half of the issuers. It is
-used only to sanity-check values, so a company without one is marked <em>unverifiable</em>
-and still counted — never silently dropped, and never shown as a market cap of zero. What
-is skipped is the check that no single trade is worth more than the whole company.</p>
+<p class="prose" id="unverifiable">Many issuers have no market cap on file — the coverage
+figures above say how many do. It is used to sanity-check values and to size
+<strong>% mcap</strong> on the leaderboard, so a company without one is marked
+<em>unverifiable</em> and still counted — never silently dropped, and never shown as a
+market cap of zero. What is skipped is the check that no single trade is worth more than
+the whole company.</p>
 
 <p class="prose">An issuer usually has no market cap because it is no longer listed (bought
 out, merged, delisted or bankrupt — FI keeps its old filings), because it never had listed
@@ -124,11 +126,6 @@ shares (bond issuers and other unlisted companies report too), because its share
 abroad or on a market the price source does not cover, or because the ticker lookup or the
 price source missed it, sometimes only for a day. Each company page gives its most likely
 reason, guessed from the filings alone.</p>
-</section>
-
-<section>
-<h2 class="section-head">data quality</h2>
-<div id="quality"></div>
 </section>
 
 <section>
@@ -144,16 +141,11 @@ reason, guessed from the filings alone.</p>
     <dd><a href="https://github.com/ErikMalmgren/Insynshandel" rel="noopener">github.com/ErikMalmgren/Insynshandel</a></dd>
 </dl>
 <p class="prose muted">Not investment advice, and not an official publication. The authoritative
-data is Finansinspektionen's; every reported row above links back to the same search
-there.</p>
+data is Finansinspektionen's; every row on the <a href="/excluded.html">not counted</a> page
+links back to the same search there.</p>
 </section>
 
 </main>
-
-<!-- NAV: duplicated on every page. Change here == change in every .html file. -->
-<nav class="nav" aria-label="Main">
-<a href="/">leaderboard</a> <a href="/company.html">company</a> <a href="/about.html" aria-current="page">about</a> <a href="https://www.malmgren.dev/">malmgren.dev</a>
-</nav>
 
 </div>
 </body>

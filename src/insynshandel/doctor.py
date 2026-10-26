@@ -13,7 +13,9 @@ Two tiers:
 from __future__ import annotations
 
 import sqlite3
+from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import date
 
 from . import config, db
@@ -39,7 +41,25 @@ RECENT_WINDOWS: list[tuple[str, str, int, str]] = [
     ("2026-03-01", "2026-03-07", 339, "2026-09-07"),
 ]
 BISECTION_WINDOW = ("2020-03-01", "2020-03-15", 1558)
-PLAUSIBLE_BAND = (160_000, 200_000)
+# Live rows per calendar day of register, FI_EARLIEST to the newest pub_date.
+# A per-day rate rather than a fixed count, because the register grows by
+# 16-19k rows a year: the old 160k-200k band would have failed in ~2028 with
+# nothing wrong. 44.9/day on 2026-10-26; single years ran 29 (2016's half) to 54.
+PLAUSIBLE_ROWS_PER_DAY = (40, 52)
+# The outlier gate: how many of the trades the market-cap comparison judged may
+# fail it before doctor calls the join broken — a share, because the compared
+# population grows with the register and with market-cap coverage. A broken
+# join (a wrong unit, a wrong company's cap) fails a large share of rows; the
+# honest rate is well under a percent.
+OUTLIER_SHARE = 0.005
+OUTLIER_FLOOR = 10                 # so a small database cannot fail on a handful
+# Only trades this close to the market cap's own date are gated: an older one
+# is judged against a cap the company has since grown or shrunk out of.
+OUTLIER_RECENT_DAYS = 365
+# A board company whose price is this far from its insiders' average buy
+# price is reported (INFO): within 30 days, that is a split or a wrong quote
+# far more often than a real move.
+WILD_PRICE_CHANGE = 0.75
 
 
 class _Checks:
@@ -109,10 +129,9 @@ def _db_checks(c: _Checks, conn: sqlite3.Connection) -> None:
         (config.today().replace(day=1)).isoformat()
     )
     if covers_history:
-        lo, hi = PLAUSIBLE_BAND
         c.check(
             "live-row count in plausible band",
-            lambda: (lo <= total <= hi, f"{total} live rows (band {lo}-{hi})"),
+            lambda: _live_row_band(total, span[1]),
         )
         c.check(
             "zero missing days after backfill",
@@ -128,6 +147,16 @@ def _db_checks(c: _Checks, conn: sqlite3.Connection) -> None:
             f"partial data ({total} rows, {span[0]}..{span[1]}) — not a full backfill",
         )
         c.skip("zero missing days", "not a full backfill")
+
+
+def _live_row_band(total: int, last_pub: str) -> tuple[bool, str]:
+    """``total`` live rows is plausible for a register reaching ``last_pub``."""
+    days = (date.fromisoformat(last_pub) - date.fromisoformat(config.FI_EARLIEST)).days + 1
+    lo, hi = (round(rate * days) for rate in PLAUSIBLE_ROWS_PER_DAY)
+    return lo <= total <= hi, (
+        f"{total} live rows over {days} days, {total / days:.1f}/day "
+        f"(band {lo}-{hi})"
+    )
 
 
 def _no_coverage_for_truncated(conn: sqlite3.Connection) -> tuple[bool, str]:
@@ -157,6 +186,60 @@ def _currency_coverage(conn: sqlite3.Connection) -> tuple[bool, str]:
         f"(if SWEA has a series) or config.FX_NO_SERIES"
         if miss else f"{len(used)} non-SEK currencies, all classified"
     )
+
+
+@dataclass
+class OutlierSplit:
+    """The rows the market-cap comparison judged with no earlier explanation —
+    counted (passed) or excluded as `outlier` (failed) — by whether the
+    comparison is meaningful for them."""
+    compared: int = 0           # gated: share trades near the cap's date
+    failed: int = 0             # ... of which failed it
+    by_company: Counter = field(default_factory=Counter)  # gated failures
+    non_share: int = 0          # failed, not a share instrument
+    old_shares: int = 0         # failed, share trade long before the cap
+
+
+def _outlier_split(conn: sqlite3.Connection) -> OutlierSplit:
+    shares = ", ".join(f"'{t}'" for t in config.SHARE_INSTRUMENT_TYPES)
+    s = OutlierSplit()
+    for r in conn.execute(
+        f"""
+        SELECT n.exclude_reason = 'outlier' AS failed,
+               COALESCE(n.instrument_type, '') IN ({shares}) AS share,
+               julianday(m.as_of) - julianday(n.transaction_date) <= :days AS recent,
+               COALESCE(co.display_name, n.issuer_name) AS name
+          FROM transaction_norm n
+          LEFT JOIN issuer_alias a ON a.alias_lei = n.lei
+          JOIN market_cap_current m ON m.lei = COALESCE(a.canonical_lei, n.lei)
+          LEFT JOIN company co ON co.lei = m.lei
+         WHERE m.market_cap_sek IS NOT NULL
+           AND (n.exclude_reason = 'outlier' OR n.is_counted = 1)
+        """,
+        {"days": OUTLIER_RECENT_DAYS},
+    ):
+        if r["share"] and r["recent"]:
+            s.compared += 1
+            if r["failed"]:
+                s.failed += 1
+                s.by_company[r["name"]] += 1
+        elif r["failed"]:
+            if r["share"]:
+                s.old_shares += 1
+            else:
+                s.non_share += 1
+    return s
+
+
+def _outlier_check(s: OutlierSplit) -> tuple[bool, str]:
+    limit = max(OUTLIER_FLOOR, OUTLIER_SHARE * s.compared)
+    good = s.failed <= limit
+    detail = (f"{s.failed} of {s.compared} share trades within {OUTLIER_RECENT_DAYS} "
+              f"days of the market cap failed it (limit {limit:.0f})")
+    if not good:
+        worst = ", ".join(f"{name} {n}" for name, n in s.by_company.most_common(3))
+        detail += f" — most at {worst}; a large share means the join is broken"
+    return good, detail
 
 
 def _dup_index_holds(conn: sqlite3.Connection) -> tuple[bool, str]:
@@ -364,17 +447,23 @@ def _aggregate_checks(c: _Checks, conn: sqlite3.Connection) -> None:
         # every row excluded EARLIER (nature_not_counted, not_current,
         # volume_unit) that `verification` still labels an outlier — 189 of 198
         # on 2026-09-09, none of which the cap ever judged.
-        c.check(
-            "unexplained outlier count is small",
-            lambda: (
-                (n := conn.execute(
-                    "SELECT COUNT(*) FROM transaction_norm "
-                    "WHERE verification = 'outlier' AND exclude_reason = 'outlier'"
-                ).fetchone()[0]) < 50,
-                (f"{n} rows reached the market-cap comparison and failed it with "
-                 f"no earlier explanation (a large number means the join is broken)"),
-            ),
-        )
+        #
+        # And only the rows where the comparison means something: a share
+        # trade close to the cap's date. A bond's or an option's Pris is often
+        # a nominal or a % of par, and a 2018 trade meets a 2026 cap — those
+        # still fail the rule (and stay excluded: it is the only guard on debt
+        # and derivatives), but they are reported, not gated. The gate is a
+        # share of the rows compared, since that population grows: a fixed
+        # `< 50` failed on 2026-10-26 at 52, once ticker v2 had doubled the
+        # market caps — 36 old share trades (small caps that have since
+        # fallen) and 16 bonds, options and rights, not one recent share trade.
+        split = _outlier_split(conn)
+        c.check("unexplained outlier share is small", lambda: _outlier_check(split))
+        print(f"  INFO  {split.non_share} outliers on non-share instruments — FI's Pris "
+              f"is a nominal or a % of par; excluded, not gated")
+        print(f"  INFO  {split.old_shares} outliers on share trades over "
+              f"{OUTLIER_RECENT_DAYS} days before the market cap — the cap has moved "
+              f"since; excluded, not gated")
         c.check(
             "unverifiable rows are still counted",
             lambda: (
@@ -422,7 +511,7 @@ def _aggregate_checks(c: _Checks, conn: sqlite3.Connection) -> None:
             "WHERE exclude_reason = 'no_fx_series' GROUP BY currency ORDER BY n DESC"
         ):
             print(f"  INFO  {r['n']} rows in {r['currency']} — no Riksbank series, "
-                  f"excluded as no_fx_series (config.FX_NO_SERIES)")
+                  f"excluded as no_fx_series (config.FX_NO_SERIES / FX_SERIES_END)")
         c.check(
             "non-SEK rows valued at a transaction-date rate, not today's",
             lambda: (
@@ -460,9 +549,11 @@ def _static_export_checks(c: _Checks, conn: sqlite3.Connection) -> None:
             ),
         )
         fm = json.loads((s.out_dir / "facts-meta.json").read_text())
+        tx_index = json.loads((s.out_dir / "tx-index.json").read_text())
         required = {
             "meta.json", "companies.json", "data-quality.json", "facts-meta.json",
             "board.json", *(f"facts/{y}.json" for y in fm["years"]),
+            "tx-index.json", *(f"tx/{m['month']}.json" for m in tx_index["months"]),
         }
         missing = required - set(files)
         c.check(
@@ -477,6 +568,16 @@ def _static_export_checks(c: _Checks, conn: sqlite3.Connection) -> None:
             f"board.json is agg_company_period's {config.BOARD_PERIOD} window, same build as the facts",
             lambda: board_parity(conn, s.out_dir),
         )
+        c.check(
+            "the board's price-change share sums reproduce transaction_norm",
+            lambda: board_shares_parity(conn, s.out_dir),
+        )
+        # Measured, not pass/fail: an unadjusted split or a wrong quote shows up
+        # as a price change no insider average could produce.
+        wild = _wild_price_changes(s.out_dir)
+        print(f"  INFO  {len(wild)} board companies whose price is >{WILD_PRICE_CHANGE:.0%} "
+              f"off their insiders' average buy — a split or a bad quote?"
+              + (f" {', '.join(wild[:5])}" if wild else ""))
         c.check(
             "no company in facts-meta has market_cap 0 — the 0 sentinel escaped",
             lambda: (not s.warnings, "; ".join(s.warnings) or "clean"),
@@ -503,6 +604,10 @@ def _static_export_checks(c: _Checks, conn: sqlite3.Connection) -> None:
         # (ingest.yml 6b).
         print(f"  INFO  dist/ is {s.bytes / 1_000_000:.2f} MB over {len(files)} files "
               f"— company-tx/ is the full history and grows with the register")
+        c.check(
+            "the transaction list holds every row once, each in its own month",
+            lambda: _tx_feed_complete(conn, s.out_dir, tx_index),
+        )
         c.check(
             "companies.json carries no person data",
             lambda: (
@@ -558,6 +663,29 @@ def _company_tx_complete(dist) -> tuple[bool, str]:
     return True, f"{n} companies complete"
 
 
+def _tx_feed_complete(conn: sqlite3.Connection, dist, index: dict) -> tuple[bool, str]:
+    """tx/{month}.json is the register-wide list: every transaction_norm row
+    must be in it exactly once, in the file of its own transaction month."""
+    import json
+
+    at = index["fields"].index("transaction_date")
+    bad: list[str] = []
+    total = 0
+    for m in index["months"]:
+        rows = json.loads((dist / "tx" / f"{m['month']}.json").read_text(encoding="utf-8"))["rows"]
+        total += len(rows)
+        if len(rows) != m["count"]:
+            bad.append(f"{m['month']}: {len(rows)} rows, index says {m['count']}")
+        elif any(not r[at].startswith(m["month"]) for r in rows):
+            bad.append(f"{m['month']}: holds another month's rows")
+    norm = conn.execute("SELECT COUNT(*) FROM transaction_norm").fetchone()[0]
+    if total != norm:
+        bad.append(f"{total} rows, transaction_norm has {norm}")
+    if bad:
+        return False, f"{len(bad)} bad: {'; '.join(bad[:5])}"
+    return True, f"{total} rows in {len(index['months'])} months"
+
+
 def facts_parity(conn: sqlite3.Connection, dist) -> tuple[bool, str]:
     """Aggregate the exported facts the way leaderboard.js does with its
     default selection — the counted natures, every instrument and role — over
@@ -609,6 +737,54 @@ def facts_parity(conn: sqlite3.Connection, dist) -> tuple[bool, str]:
     if bad:
         return False, f"{len(bad)} mismatches: {'; '.join(bad[:5])}"
     return True, f"{len(meta['windows'])} windows, {meta['row_count']} fact rows"
+
+
+def board_shares_parity(conn: sqlite3.Connection, dist) -> tuple[bool, str]:
+    """The leaderboard's price change divides a company's bought value by its
+    bought shares, both over the share rows on its primary ISIN. board.json sums the
+    fact rows; this sums transaction_norm directly, by another route. Each row
+    is rounded on export, so each may differ by half a unit."""
+    import json
+
+    board = json.loads((dist / "board.json").read_text(encoding="utf-8"))
+    shares = ", ".join(f"'{t}'" for t in config.SHARE_INSTRUMENT_TYPES)
+    want = {
+        r["lei"]: r for r in conn.execute(
+            f"""
+            SELECT COALESCE(a.canonical_lei, n.lei) AS lei, COUNT(*) n,
+                   SUM(n.volume) q, SUM(n.gross_value_sek) qv
+              FROM transaction_norm n
+              LEFT JOIN issuer_alias a ON a.alias_lei = n.lei
+              JOIN company c ON c.lei = COALESCE(a.canonical_lei, n.lei)
+             WHERE n.is_counted = 1 AND n.sign = 1
+               AND n.isin <> '' AND n.isin = c.primary_isin AND n.volume > 0.5
+               AND COALESCE(n.instrument_type, '') IN ({shares}) AND n.price > 0
+               AND n.transaction_date BETWEEN :start AND :end
+             GROUP BY 1
+            """, {"start": board["start"], "end": board["end"]})
+    }
+    bad: list[str] = []
+    for e in board["entries"]:
+        r = want.get(e["lei"])
+        n, q, qv = (r["n"], r["q"], r["qv"]) if r else (0, 0, 0)
+        if abs(e["buy_q"] - q) > 0.5 * n + 1e-6 or abs(e["buy_qv"] - qv) > 0.5 * n + 1e-6:
+            bad.append(e["lei"])
+    if missing := set(want) - {e["lei"] for e in board["entries"]}:
+        bad.extend(sorted(missing))
+    if bad:
+        return False, f"{len(bad)} mismatches: {'; '.join(bad[:5])}"
+    return True, f"{len(want)} companies with buys on their primary ISIN"
+
+
+def _wild_price_changes(dist) -> list[str]:
+    import json
+
+    board = json.loads((dist / "board.json").read_text(encoding="utf-8"))
+    return [
+        e["short_name"] for e in board["entries"]
+        if e["price"] and e["buy_q"] and e["buy_qv"]
+        and abs(e["price"] / (e["buy_qv"] / e["buy_q"]) - 1) > WILD_PRICE_CHANGE
+    ]
 
 
 def board_parity(conn: sqlite3.Connection, dist) -> tuple[bool, str]:

@@ -54,6 +54,19 @@ def test_meta_shape(built):
     assert m.counted_rows <= m.norm_rows
     assert "SEK" in m.currencies
     assert m.unmapped_natures == {}  # sample_export_bytes has no unmapped nature
+    assert m.contested_isin_count >= 0
+
+
+def test_data_quality_lists_every_suspect_value_and_counts_every_reason(built):
+    dq = reads.data_quality(built)
+    suspect = built.execute(
+        "SELECT COUNT(*) FROM transaction_norm "
+        "WHERE value_exclude_reason IN ('outlier', 'implausible_unit_price')"
+    ).fetchone()[0]
+    assert dq.suspect_count == len(dq.suspects) == suspect
+    assert {e.suspect for e in dq.suspects} <= {"outlier", "implausible_unit_price"}
+    assert sum(dq.by_reason.values()) == reads.meta(built).norm_rows
+    assert dq.by_reason["_counted"] == reads.meta(built).counted_rows
 
 
 def _valued_rows(conn) -> int:
@@ -310,8 +323,48 @@ def test_company_index_carries_no_person_data(built):
     ci = reads.company_index(built)
     dumped = json.dumps(ci.model_dump())
     assert "pdmr" not in dumped
-    # every field is exactly lei / name / ticker
-    assert set(ci.companies[0].model_dump()) == {"lei", "name", "ticker"}
+    # every field is exactly lei / name / short_name / ticker
+    assert set(ci.companies[0].model_dump()) == {"lei", "name", "short_name", "ticker"}
+
+
+# ── tx-index.json + tx/{month}.json ───────────────────────────────────────
+def test_transaction_months_hold_every_row_once_in_its_own_month(built):
+    index, months = reads.transaction_months(built)
+    norm = built.execute("SELECT COUNT(*) FROM transaction_norm").fetchone()[0]
+    assert index.row_count == sum(m.count for m in months) == norm
+    assert [e.month for e in index.months] == [m.month for m in months]
+    assert [m.month for m in months] == sorted((m.month for m in months), reverse=True)
+    date_at = index.fields.index("transaction_date")
+    for m in months:
+        assert m.count == len(m.rows)
+        assert all(len(r) == len(index.fields) for r in m.rows)
+        assert all(r[date_at].startswith(m.month) for r in m.rows)
+        # newest first, the company list's order
+        dates = [r[date_at] for r in m.rows]
+        assert dates == sorted(dates, reverse=True)
+
+
+def test_transaction_rows_carry_a_value_only_when_it_is_believed(built):
+    index, months = reads.transaction_months(built)
+    f = {name: k for k, name in enumerate(index.fields)}
+    rows = [r for m in months for r in m.rows]
+    believed = built.execute(
+        "SELECT COUNT(*) FROM transaction_norm WHERE value_exclude_reason IS NULL "
+        "AND gross_value_sek IS NOT NULL").fetchone()[0]
+    assert sum(r[f["value_sek"]] is not None for r in rows) == believed
+    assert all(r[f["reason"]] is None for r in rows if r[f["counted"]] == 1)
+
+
+def test_transaction_rows_follow_issuer_alias(built):
+    a, b = built.execute(
+        "SELECT DISTINCT lei FROM transaction_norm WHERE lei <> '' ORDER BY lei LIMIT 2"
+    ).fetchall()
+    built.execute("INSERT INTO issuer_alias (alias_lei, canonical_lei) VALUES (?, ?)",
+                  (b["lei"], a["lei"]))
+    index, months = reads.transaction_months(built)
+    lei_at = index.fields.index("lei")
+    leis = {r[lei_at] for m in months for r in m.rows}
+    assert a["lei"] in leis and b["lei"] not in leis
 
 
 def _exported_tickers(conn, lei):
@@ -374,6 +427,9 @@ def test_export_writes_the_documented_file_set(built, tmp_path):
     assert any(n.startswith("company/") for n in names)
     assert {n.replace("company/", "company-tx/", 1)
             for n in names if n.startswith("company/")} <= names
+    months = json.loads((s.out_dir / "tx-index.json").read_text())["months"]
+    assert months and {f"tx/{m['month']}.json" for m in months} == {
+        n for n in names if n.startswith("tx/")}
     assert not s.warnings
 
 
@@ -477,3 +533,57 @@ def test_board_parity_catches_a_drifted_board(built, monkeypatch, tmp_path):
     path.write_text(json.dumps(board))
     good, _ = doctor.board_parity(built, s.out_dir)
     assert not good
+
+
+# ── the price change since insiders bought ────────────────────────────────
+def test_facts_ship_shares_only_on_the_primary_isin_share_rows(built):
+    f = reads.facts(built)
+    lo, hi = config.period_bounds("all", config.today())
+    primary = built.execute(
+        """
+        SELECT COUNT(*) FROM transaction_norm n
+          LEFT JOIN issuer_alias a ON a.alias_lei = n.lei
+          JOIN company c ON c.lei = COALESCE(a.canonical_lei, n.lei)
+         WHERE n.value_exclude_reason IS NULL AND n.isin <> ''
+           AND n.isin = c.primary_isin AND n.volume > 0.5
+           AND COALESCE(n.instrument_type, '') IN ('Aktie', 'Depåbevis', 'Kapitalandelsbevis', '')
+           AND n.price > 0
+           AND n.transaction_date BETWEEN ? AND ?
+        """, (lo, hi)).fetchone()[0]
+    assert primary > 0
+    assert all(len(y.q) == y.count for y in f.years)
+    assert sum(q > 0 for y in f.years for q in y.q) == primary
+    # FI files options under the underlying's ISIN: never average their premiums
+    names = [ins.name for ins in f.meta.instruments]
+    assert all(names[i] in config.SHARE_INSTRUMENT_TYPES
+               for y in f.years for i, q in zip(y.i, y.q, strict=True) if q > 0)
+
+
+def test_board_share_sums_reproduce_transaction_norm(built, monkeypatch, tmp_path):
+    from insynshandel import doctor
+
+    s = _board_on(built, monkeypatch, tmp_path)
+    good, detail = doctor.board_shares_parity(built, s.out_dir)
+    assert good, detail
+    path = s.out_dir / "board.json"
+    board = json.loads(path.read_text())
+    hit = next(e for e in board["entries"] if e["buy_q"])
+    hit["buy_q"] += 10
+    path.write_text(json.dumps(board))
+    assert not doctor.board_shares_parity(built, s.out_dir)[0]
+
+
+def test_stale_price_is_not_shipped(built, monkeypatch):
+    lei = built.execute("SELECT lei FROM company LIMIT 1").fetchone()["lei"]
+    built.execute(
+        "INSERT INTO market_cap (lei, as_of, market_cap, currency, market_cap_sek, source, "
+        "price, price_currency, price_sek) VALUES (?, '2026-09-08', 1e9, 'SEK', 1e9, 't', "
+        "100, 'SEK', 100)", (lei,))
+
+    def price():
+        return next(c.price for c in reads.facts(built).meta.companies if c.lei == lei)
+
+    monkeypatch.setattr(config, "today", lambda: date(2026, 9, 10))
+    assert price() == 100
+    monkeypatch.setattr(config, "today", lambda: date(2026, 10, 10))
+    assert price() is None

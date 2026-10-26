@@ -15,7 +15,7 @@
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, moneyCell, dashCell, stamp, param,
-    tickerMatches } from './insyn.js?v=5';
+    tickerMatches } from './insyn.js?v=6';
 
 /* agg_company_period is written per window only when counted transactions
  * exist there, and the export orders the array alphabetically — '365d', '90d',

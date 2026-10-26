@@ -274,10 +274,11 @@ code {
 
 /* ---------- navigation ---------- */
 
+/* At the top of every page, above <main>: the skip link jumps past it. */
 .nav {
-    margin-top: calc(var(--step) * 2);
-    padding-top: var(--step);
-    border-top: 1px solid var(--rule);
+    margin-bottom: calc(var(--step) * 1.5);
+    padding-bottom: calc(var(--step) * 0.5);
+    border-bottom: 1px solid var(--rule);
     display: flex;
     flex-wrap: wrap;
     gap: 0 2ch;
@@ -309,8 +310,9 @@ code {
 /* ═══════════════ app ═══════════════
  *
  * Everything below is new for insyn. Nothing above this line differs from
- * terminal.css except .wrap-wide, the .kv column width, and .page-title —
- * insyn dropped the prompt headings and the cursor line.
+ * terminal.css except .wrap-wide, the .kv column width, .page-title — insyn
+ * dropped the prompt headings and the cursor line — and .nav, which sits at
+ * the top here rather than the foot.
  */
 
 /* ---------- status lines ----------
@@ -393,9 +395,37 @@ code {
     min-width: 24ch;
 }
 
+.filter select {
+    max-width: 100%;
+    padding: 0.15rem 0.5ch;
+    border: 1px solid var(--rule);
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+}
+
+.filter input[type="number"] {
+    min-width: 0;
+    width: 14ch;
+}
+
+/* A checkbox reads label-after, like the leaderboard's query items. */
+.filter input[type="checkbox"] {
+    min-width: 0;
+    margin: 0 0.5ch 0 0;
+    accent-color: var(--prompt);
+}
+
 @media (pointer: coarse) {
-    .filter input {
+    .filter input,
+    .filter select {
         min-height: 2.75rem;
+    }
+
+    .filter input[type="checkbox"] {
+        min-height: 0;
+        width: 1.25rem;
+        height: 1.25rem;
     }
 }
 
@@ -559,7 +589,7 @@ th[aria-sort="descending"] button::after {
 }
 
 /* Below this width the secondary columns come off. The leaderboard keeps
- * company · net · insiders · % mcap, and the company cell stops claiming 24ch:
+ * company · net · % mcap · insiders, and the company cell stops claiming 24ch:
  * the name truncates (its full form is in the link's title) and the ticker
  * drops to a second line. */
 @media (max-width: 46rem) {
@@ -571,7 +601,9 @@ th[aria-sort="descending"] button::after {
         min-width: 0;
     }
 
-    #board .col-name a {
+    #board .col-name a,
+    #feed .feed-co a,
+    #feed .feed-co > span:first-child {
         display: block;
         max-width: 13ch;
         overflow: hidden;
@@ -579,7 +611,8 @@ th[aria-sort="descending"] button::after {
         white-space: nowrap;
     }
 
-    #board .col-name .ticker {
+    #board .col-name .ticker,
+    #feed .feed-co .ticker {
         display: block;
         margin-left: 0;
         font-size: 0.875em;
@@ -792,6 +825,23 @@ legend {
     min-width: 30ch;
 }
 
+#search {
+    min-width: min(36ch, 100%);
+}
+
+/* The transaction list's company: not sticky like the board's .col-name —
+ * the date comes first here — but allowed to wrap. */
+.feed-co {
+    white-space: normal;
+    min-width: 22ch;
+}
+
+.feed-co .ticker {
+    margin-left: 1ch;
+    color: var(--muted);
+    white-space: nowrap;
+}
+
 /* Runs of one person's consecutive rows. The caret takes 2ch, so a lone row's
  * date is pushed in by the same amount to line up with a run's, and a run's
  * own rows sit one step further in. */
@@ -820,6 +870,14 @@ td.tx-date {
  * dropped from the list without saying why. */
 tr[data-counted="0"] td {
     color: var(--muted);
+}
+
+/* ---------- not counted page ---------- */
+
+/* the one prose column in a table: it wraps rather than widen the page */
+#reasons td:last-child {
+    white-space: normal;
+    min-width: 30ch;
 }
 
 /* ---------- about page ---------- */

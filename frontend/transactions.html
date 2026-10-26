@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark light">
+<title>transactions — insyn.malmgren.dev</title>
+<meta name="description" content="Every insider transaction filed with Finansinspektionen, newest first, searchable by company, person and position.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230d1117'/%3E%3Ctext x='1.5' y='12.5' font-family='monospace' font-size='13' fill='%237ee787'%3E%3E%3C/text%3E%3C/svg%3E">
+<link rel="canonical" href="https://insyn.malmgren.dev/transactions.html">
+<link rel="stylesheet" href="/css/insyn.css?v=6">
+<!-- fetched alongside the page script, not after it: every page script imports it -->
+<link rel="modulepreload" href="/js/insyn.js?v=6">
+<script type="module" src="/js/transactions.js?v=6"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="wrap-wide">
+<!-- NAV: duplicated on every page. Change here == change in every .html file. -->
+<nav class="nav" aria-label="Main">
+<a href="/">leaderboard</a> <a href="/transactions.html" aria-current="page">transactions</a> <a href="/company.html">company</a> <a href="/about.html">about</a> <a href="https://www.malmgren.dev/">malmgren.dev</a>
+</nav>
+
+<main id="main">
+
+<h1 class="page-title">transactions</h1>
+
+<p class="lede prose">Every report filed with Finansinspektionen, newest first, across all
+companies — counted or not. A row left out of the totals is greyed with its reason; the
+<a href="/excluded.html">not counted</a> page explains each one.</p>
+
+<div class="controls">
+    <div class="tabs" id="tabs" role="group" aria-label="Period"></div>
+    <div class="range">
+        <div class="filter">
+            <label for="from">from</label>
+            <input type="date" id="from" name="from">
+        </div>
+        <div class="filter">
+            <label for="to">to</label>
+            <input type="date" id="to" name="to">
+        </div>
+    </div>
+</div>
+
+<div class="controls">
+    <div class="filter">
+        <label for="search">search</label>
+        <input type="search" id="search" name="q" autocomplete="off" spellcheck="false"
+               placeholder="company, ticker, person, position">
+    </div>
+    <div class="filter">
+        <label for="nature">type</label>
+        <select id="nature" name="n"></select>
+    </div>
+    <div class="filter">
+        <label for="min">min SEK</label>
+        <input type="number" id="min" name="min" min="0" step="any" inputmode="numeric"
+               placeholder="any">
+    </div>
+    <div class="filter">
+        <input type="checkbox" id="counted" name="c">
+        <label for="counted">counted only</label>
+    </div>
+    <div class="filter">
+        <label for="sort">order by</label>
+        <select id="sort" name="s">
+            <option value="tx">transaction date</option>
+            <option value="pub">published</option>
+        </select>
+    </div>
+</div>
+
+<p class="status" id="status" role="status" data-state="loading">Loading…</p>
+
+<div class="scroller">
+<table id="feed">
+    <caption id="feed-caption"></caption>
+    <thead><tr>
+        <th scope="col">date</th>
+        <th scope="col" class="feed-co">company</th>
+        <th scope="col">person</th>
+        <th scope="col">nature</th>
+        <th scope="col" class="num">value SEK</th>
+        <th scope="col" class="num opt">volume</th>
+        <th scope="col" class="num opt">price</th>
+        <th scope="col" class="opt">ccy</th>
+        <th scope="col" class="opt">instrument</th>
+        <th scope="col" class="opt">position</th>
+        <th scope="col" class="opt">published</th>
+        <th scope="col" class="opt">counted</th>
+    </tr></thead>
+    <tbody id="feed-body"></tbody>
+</table>
+</div>
+
+<p><button type="button" class="link-button" id="more" hidden>show more</button></p>
+
+</main>
+
+</div>
+</body>
+</html>

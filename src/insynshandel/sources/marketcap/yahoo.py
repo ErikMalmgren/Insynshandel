@@ -66,17 +66,20 @@ class YahooProvider:
         if not symbol:
             return None, FetchFailure(company.lei, None, "no symbol")
         try:
-            # yfinance 1.7 FastInfo keys are camelCase: 'marketCap', 'currency'
-            # (verified 2026-09-08 against ERIC-B.ST). '.get' exists on FastInfo.
+            # yfinance 1.7 FastInfo keys are camelCase: 'marketCap', 'currency',
+            # 'lastPrice' (verified 2026-09-08 / 2026-10-26 against ERIC-B.ST).
+            # '.get' exists on FastInfo.
             fast = yf.Ticker(symbol).fast_info
             cap = fast.get("marketCap")
             currency = fast.get("currency") or "SEK"
+            price = fast.get("lastPrice")
             if not cap:
                 return None, FetchFailure(company.lei, symbol, "no marketCap in response")
             return (
                 MarketCapQuote(
                     lei=company.lei, market_cap=float(cap), currency=str(currency),
                     as_of=config.today().isoformat(), source=self.name,
+                    price=float(price) if price else None,
                 ),
                 None,
             )

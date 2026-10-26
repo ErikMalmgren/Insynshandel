@@ -1,17 +1,16 @@
 /* insyn.js — the shared layer: URLs, fetching, formatting, DOM.
  *
- * Person names render inside company.js and nowhere else: a company's own
- * transaction list is where they belong, and there is no person page, no
- * name column on the leaderboard and no search across companies. (Searching
- * within one company's list is fine — FI's own search client finds filings
- * by person name, so that adds nothing the regulator does not.)
+ * Person names render in two places: a company's own transaction list
+ * (company.js) and the register-wide transaction list (transactions.js),
+ * where they can be searched — as FI's own search client can, so that adds
+ * nothing the regulator does not. There is still no person page, and no name
+ * column on the leaderboard.
  *
  * The leaderboard does use two person-derived fields, neither of them a name:
  * a number per person that is only meaningful within one company (so it can
  * count distinct buyers and sellers, and cannot follow anyone from one
  * company to the next), and a coarse role group (VD, CFO, Styrelse…) to
- * filter on. Both come from the fact export; `pdmr` itself never leaves
- * company.js.
+ * filter on. Both come from the fact export, which carries no `pdmr`.
  */
 
 /* ---------- where the data comes from ----------
@@ -39,6 +38,9 @@ export const url = {
     companies:   ()    => `${API_BASE}/companies.json`,
     company:     (lei) => `${API_BASE}/company/${q(lei)}.json`,
     companyTx:   (lei) => `${API_BASE}/company-tx/${q(lei)}.json`,
+    /* the register-wide transaction list, a file per transaction month */
+    txIndex:     ()    => `${API_BASE}/tx-index.json`,
+    txMonth:     (m)   => `${API_BASE}/tx/${q(m)}.json`,
 };
 
 /* ---------- fetching ----------

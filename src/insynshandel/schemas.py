@@ -28,12 +28,15 @@ class Meta(BaseModel):
     unmapped_natures: dict[str, int]
     verification: dict[str, int]
     market_caps_known: int
+    # share ISINs filed under more than one LEI — a measure of FI's wrong LEIs
+    contested_isin_count: int
     computed_at: str
 
 
 class CompanyIndexEntry(BaseModel):
     lei: str
     name: str
+    short_name: str        # name without its legal form — reads.short_name
     ticker: str | None
 
 
@@ -126,19 +129,24 @@ class DataQualityEntry(BaseModel):
     transaction_date: str
     published_date: str
     nature: str
+    instrument_type: str
     volume: float | None
     price: float | None
     currency: str
     gross_value_sek: float | None
     market_cap: float | None
-    exclude_reason: str | None
+    exclude_reason: str | None       # the first rule that fired
+    suspect: str                     # 'outlier' | 'implausible_unit_price'
     fi_search_url: str
 
 
 class DataQuality(BaseModel):
-    outlier_count: int
-    outliers: list[DataQualityEntry]
-    contested_isin_count: int
+    """data-quality.json — the rows whose value is not believed: excluded
+    whatever their nature (value_exclude_reason is outlier or
+    implausible_unit_price), and every row's exclude_reason, counted."""
+    suspect_count: int
+    suspects: list[DataQualityEntry]
+    by_reason: dict[str, int]        # exclude_reason -> rows; '_counted' = counted
     computed_at: str
 
 
@@ -149,6 +157,9 @@ class FactsCompany(BaseModel):
     short_name: str        # name without its legal form — the leaderboard cell
     ticker: str | None
     market_cap: float | None
+    # the quoted share's last price, SEK; None when there is none fresher than
+    # config.PRICE_MAX_AGE_DAYS — compared with FactsYear.q's average buy price
+    price: float | None
 
 
 class FactsNature(BaseModel):
@@ -182,7 +193,8 @@ class FactsMeta(BaseModel):
 class FactsYear(BaseModel):
     """facts/{year}.json — every row with a trustworthy SEK value
     (value_exclude_reason IS NULL), whatever its nature, as parallel arrays in
-    transaction-date order: row k is (d[k], c[k], p[k], n[k], i[k], r[k], v[k])."""
+    transaction-date order: row k is (d[k], c[k], p[k], n[k], i[k], r[k], v[k],
+    q[k])."""
     # A hash of the lists c / n / i / r index into. A year file and a
     # facts-meta.json from different deploys can disagree on every index — one
     # new issuer shifts every company after it — so the client refuses to
@@ -197,6 +209,10 @@ class FactsYear(BaseModel):
     i: list[int]           # FactsMeta.instruments index
     r: list[int]           # role-group bitmask, bit k = position_groups[k]
     v: list[int]           # gross value, whole SEK (always >= 0)
+    # shares, rounded — only on a row of the company's primary ISIN, the share
+    # class its price is quoted for; 0 on every other row. sum(v) / sum(q)
+    # over the q > 0 rows is the average price paid in SEK.
+    q: list[int]
     computed_at: str
 
 
@@ -206,8 +222,14 @@ class BoardEntry(BaseModel):
     short_name: str
     ticker: str | None
     market_cap: float | None
+    price: float | None    # FactsCompany.price
     buy: int               # whole SEK, summed from the rounded fact rows
     sell: int
+    # over the bought / sold rows with q > 0: shares and their value, whole SEK
+    buy_q: int
+    buy_qv: int
+    sell_q: int
+    sell_qv: int
     tx: int
     buyers: int
     sellers: int
@@ -228,3 +250,52 @@ class Board(BaseModel):
     rows: int              # fact rows that matched
     entries: list[BoardEntry]
     computed_at: str
+
+
+# ── the register-wide transaction list ─────────────────────────────────────
+# One row of tx/{month}.json, as an array in this order. The names ship in
+# tx-index.json, so the client never hardcodes the positions.
+TX_FIELDS = (
+    "transaction_date",    # YYYY-MM-DD
+    "published_at",        # YYYY-MM-DD HH:MM:SS, Europe/Stockholm
+    "lei",                 # canonical (issuer_alias folded) — companies.json
+    "issuer_name",         # the name FI filed the row under; the only one when
+                           # the row has no LEI
+    "pdmr",
+    "position",
+    "nature",
+    "instrument_type",
+    "volume",
+    "price",
+    "currency",
+    "value_sek",           # whole SEK, unsigned; null unless the value is believed
+    "sign",                # +1 / -1 / 0 from nature_map
+    "counted",             # 1 = in the totals
+    "reason",              # exclude_reason; null when counted
+)
+
+
+class TxMonthEntry(BaseModel):
+    month: str             # YYYY-MM
+    count: int
+
+
+class TxIndex(BaseModel):
+    """tx-index.json — which tx/{month}.json files exist, and what their rows
+    hold. Every transaction_norm row is in exactly one month file."""
+    fields: list[str]
+    months: list[TxMonthEntry]
+    windows: list[PeriodWindow]      # the leaderboard's presets, same bounds
+    natures: list[FactsNature]       # nature_map, in seed order
+    row_count: int
+    computed_at: str
+
+
+class TxMonth(BaseModel):
+    """tx/{month}.json — every filed row with its transaction date in the
+    month, newest first (reads._TX_ORDER), each an array in TX_FIELDS order."""
+    month: str
+    count: int
+    rows: list[list]
+    computed_at: str
+

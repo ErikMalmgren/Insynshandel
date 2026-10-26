@@ -20,8 +20,8 @@
  * carries a per-company person number and a role-group bitmask, nothing more.
  */
 
-import { url, getJSON, fmt, el, clear, setStatus, moneyCell, mcapCell, pctCell, tickerMatches }
-    from './insyn.js?v=5';
+import { url, getJSON, fmt, el, clear, setStatus, moneyCell, mcapCell, pctCell, dashCell,
+    tickerMatches } from './insyn.js?v=6';
 
 const PRESETS = [
     ['7d',   '7 days'],
@@ -32,22 +32,33 @@ const PRESETS = [
 ];
 const DEFAULT_PRESET = '30d';
 
-/* Display order. `opt` comes off below 46rem: a phone shows
- * company · net · insiders · % mcap, which fits without scrolling. */
+/* Display order, most telling first: how much and how much of the company,
+ * then how many insiders, then how the price has moved since, then when. The
+ * money behind net (bought, sold), the row count and the market cap are
+ * context. `opt` comes off below 46rem: a phone shows
+ * company · net · % mcap · insiders, which fits without scrolling. */
 const COLUMNS = [
     { key: 'name',   label: 'company',  kind: 'company', cls: 'col-name' },
     { key: 'net',    label: 'net',      kind: 'money', signed: true },
-    { key: 'buy',    label: 'bought',   kind: 'money', cls: 'opt' },
-    { key: 'sell',   label: 'sold',     kind: 'money', cls: 'opt' },
-    { key: 'buyers', label: 'insiders', kind: 'insiders',
-      title: 'distinct insiders who bought / who sold — sorts by buyers' },
-    { key: 'tx',     label: 'tx',       kind: 'int',   cls: 'opt' },
-    { key: 'latest', label: 'latest',   kind: 'date',  cls: 'opt',
-      title: 'the newest matching transaction' },
-    { key: 'mcap',   label: 'mcap',     kind: 'mcap',  cls: 'opt' },
     { key: 'pct',    label: '% mcap',   kind: 'pct',
       title: 'net as a share of the current market cap' },
+    { key: 'buyers', label: 'insiders', kind: 'insiders',
+      title: 'distinct insiders who bought / who sold — sorts by buyers' },
+    { key: 'delta',  label: 'Δ price',  kind: 'delta', cls: 'opt',
+      title: "today's share price against the average price insiders paid in this "
+        + 'range, on the share class the price is quoted for' },
+    { key: 'latest', label: 'latest',   kind: 'date',  cls: 'opt',
+      title: 'the newest matching transaction' },
+    { key: 'buy',    label: 'bought',   kind: 'money', cls: 'opt' },
+    { key: 'sell',   label: 'sold',     kind: 'money', cls: 'opt' },
+    { key: 'tx',     label: 'tx',       kind: 'int',   cls: 'opt' },
+    { key: 'mcap',   label: 'mcap',     kind: 'mcap',  cls: 'opt' },
 ];
+
+/* The price change compares an average of filed prices with today's quote,
+ * and neither side is adjusted for a split — so past a year it is more
+ * likely to measure a split than the insiders. */
+const DELTA_MAX_RANGE = '365d';
 
 /* Net descending is the landing state. Ranking by net puts the largest
  * companies on top every time; % mcap is the more telling column but is empty
@@ -207,7 +218,7 @@ function aggregate(shards) {
     const byCompany = new Map();
     let rows = 0;
     for (const f of shards) {
-        const { d, c, p, n, i, r, v } = f;
+        const { d, c, p, n, i, r, v, q } = f;
         for (let k = 0; k < f.count; k += 1) {
             if (d[k] < lo || d[k] > hi) continue;
             const dir = direction[n[k]];
@@ -216,18 +227,28 @@ function aggregate(shards) {
             if (dir === null || !instrumentOk[i[k]] || !(r[k] & roleMask)) continue;
             let a = byCompany.get(c[k]);
             if (!a) {
-                a = { buy: 0, sell: 0, tx: 0, buyers: new Set(), sellers: new Set(), latest: d[k] };
+                a = { buy: 0, sell: 0, tx: 0, buyers: new Set(), sellers: new Set(), latest: d[k],
+                      buy_q: 0, buy_qv: 0, sell_q: 0, sell_qv: 0 };
                 byCompany.set(c[k], a);
             }
             a.tx += 1;
             rows += 1;
             if (d[k] > a.latest) a.latest = d[k];
+            /* q is non-zero only on the share class the price is quoted for */
             if (dir > 0) {
                 a.buy += v[k];
                 if (p[k] >= 0) a.buyers.add(p[k]);
+                if (q[k] > 0) {
+                    a.buy_q += q[k];
+                    a.buy_qv += v[k];
+                }
             } else if (dir < 0) {
                 a.sell += v[k];
                 if (p[k] >= 0) a.sellers.add(p[k]);
+                if (q[k] > 0) {
+                    a.sell_q += q[k];
+                    a.sell_qv += v[k];
+                }
             }
         }
     }
@@ -238,9 +259,14 @@ function aggregate(shards) {
 }
 
 /* One board row. `co` is a facts-meta company or a board.json entry — both
- * carry lei, name, short_name, ticker and market_cap. */
-function entry(co, { buy, sell, tx, buyers, sellers, latest }) {
+ * carry lei, name, short_name, ticker, market_cap and price. */
+function entry(co, { buy, sell, tx, buyers, sellers, latest, buy_q, buy_qv, sell_q, sell_qv }) {
     const net = buy - sell;
+    const avgBuy = buy_q > 0 ? buy_qv / buy_q : null;
+    const avgSell = sell_q > 0 ? sell_qv / sell_q : null;
+    /* windows is empty until facts-meta.json arrives, and the landing view
+     * that paints before it is the default 30 days */
+    const tooLong = windows.has(DELTA_MAX_RANGE) && state.from < windows.get(DELTA_MAX_RANGE).start;
     return {
         lei: co.lei,
         name: co.short_name,
@@ -257,6 +283,13 @@ function entry(co, { buy, sell, tx, buyers, sellers, latest }) {
         /* the export guards market_cap against the 0 sentinel; a 0 that
          * got through anyway must not divide (mcapCell warns about it) */
         pct: co.market_cap ? net / co.market_cap : null,
+        price: co.price,
+        avgBuy,
+        avgSell,
+        buyShares: buy_q,
+        sellShares: sell_q,
+        tooLong,
+        delta: co.price && avgBuy && !tooLong ? co.price / avgBuy - 1 : null,
     };
 }
 
@@ -388,6 +421,8 @@ function cell(entry, col) {
                 title: `${entry.buyers} distinct ${entry.buyers === 1 ? 'insider' : 'insiders'} `
                     + `bought, ${entry.sellers} sold`,
             });
+        case 'delta':
+            return deltaCell(entry, col.cls);
         case 'date':
             return el('td', { class: ['num', col.cls].join(' '), text: isoOf(entry.latest) });
         default:
@@ -396,6 +431,28 @@ function cell(entry, col) {
                 text: fmt.int(entry[col.key]),
             });
     }
+}
+
+/* The figures behind a price change go in its title; a dash says why it is
+ * one. */
+function deltaCell(e, cls) {
+    const sek = (x) => `${fmt.price(Math.round(x * 100) / 100)} SEK`;
+    if (e.delta === null) {
+        const td = dashCell(cls);
+        td.title = e.tooLong ? 'not shown for ranges over a year — splits are not adjusted'
+            : !e.price ? 'no current share price for this company'
+                : 'no purchases of the quoted share class in this range';
+        return td;
+    }
+    const sell = e.avgSell === null ? ''
+        : ` · avg sell ${sek(e.avgSell)} over ${fmt.int(e.sellShares)} shares `
+            + `(${fmt.pct(e.price / e.avgSell - 1)})`;
+    return el('td', {
+        class: ['num', cls, e.delta < 0 ? 'neg' : ''].filter(Boolean).join(' '),
+        text: fmt.pct(e.delta),
+        title: `now ${sek(e.price)} · avg buy ${sek(e.avgBuy)} over `
+            + `${fmt.int(e.buyShares)} shares${sell}`,
+    });
 }
 
 function render() {

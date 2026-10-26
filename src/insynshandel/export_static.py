@@ -14,7 +14,11 @@ serializing its Pydantic model (:mod:`insynshandel.schemas`).
     dist/company/{lei}.json                      (detail + recent tx, capped)
     dist/company-tx/{lei}.json                   (full tx history, compact —
                                                   fetched only on demand)
-    dist/data-quality.json
+    dist/tx-index.json                           (the transaction list's months,
+                                                  natures and preset windows)
+    dist/tx/{YYYY-MM}.json                       (every filed row of the month,
+                                                  names included, as arrays)
+    dist/data-quality.json                       (the not-counted page)
 """
 
 from __future__ import annotations
@@ -79,6 +83,12 @@ def export(conn: sqlite3.Connection, out_dir: Path | str) -> ExportSummary:
             s.warnings.append(f"{c.lei}: market_cap={c.market_cap}")
 
     _write(out / "companies.json", reads.company_index(conn), s)
+
+    index, months = reads.transaction_months(conn, windows)
+    _write(out / "tx-index.json", index, s)
+    for m in months:
+        # unindented: arrays of short values, fetched a month at a time
+        _write(out / "tx" / f"{m.month}.json", m, s, indent=None)
 
     for row in conn.execute("SELECT lei FROM company ORDER BY lei"):
         lei = row["lei"]

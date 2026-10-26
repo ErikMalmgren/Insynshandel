@@ -6,6 +6,7 @@ from datetime import date
 
 import pytest
 
+from insynshandel import config
 from insynshandel.pipeline import aggregate, ingest, normalize
 from insynshandel.sources import fi
 
@@ -203,6 +204,22 @@ def test_currency_with_no_riksbank_series_reads_no_fx_series(db_conn):
     assert row["exclude_reason"] == "no_fx_series"
     assert s.no_fx_series_rows == 1
     assert s.no_fx_rows == 0
+
+
+def test_currency_past_its_series_end_reads_no_fx_series(db_conn, monkeypatch):
+    """A series the Riksbank stopped: a later row must not take the last rate,
+    forward-filled years stale — it has no series, like SCR."""
+    monkeypatch.setitem(config.FX_SERIES_END, "USD", "2020-01-01")
+    row, s = _classify_one(db_conn, valuta="USD")       # dated 2024-05-01
+    assert row["exclude_reason"] == "no_fx_series"
+    assert s.no_fx_series_rows == 1
+    assert s.no_fx_rows == 0
+
+
+def test_currency_before_its_series_end_keeps_its_rate(db_conn, monkeypatch):
+    monkeypatch.setitem(config.FX_SERIES_END, "USD", "2025-01-01")
+    row, _ = _classify_one(db_conn, valuta="USD")       # dated 2024-05-01
+    assert row["is_counted"] == 1
 
 
 def test_unlisted_currency_still_reads_no_fx_rate(db_conn):

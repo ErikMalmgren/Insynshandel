@@ -44,6 +44,9 @@ class MarketCapQuote:
     currency: str                # read from the provider, never assumed
     as_of: str                   # YYYY-MM-DD
     source: str
+    # the last price of the quoted share, in `currency` — which for a London
+    # listing is GBp, pence (verified 2026-10-26 against SHEL.L)
+    price: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

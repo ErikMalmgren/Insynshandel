@@ -23,6 +23,8 @@ FI_SEARCH = (
     "https://marknadssok.fi.se/Publiceringsklient/sv-SE/Search/Search"
     "?SearchFunctionType=Insyn&Utgivare={issuer}"
 )
+# The instrument types that are the company's shares, as a SQL list.
+_SHARES_SQL = ", ".join(f"'{t}'" for t in config.SHARE_INSTRUMENT_TYPES)
 
 
 def _iso_now() -> str:
@@ -112,6 +114,15 @@ def meta(conn: sqlite3.Connection) -> schemas.Meta:
         market_caps_known=conn.execute(
             "SELECT COUNT(*) c FROM market_cap_current WHERE market_cap_sek IS NOT NULL"
         ).fetchone()["c"],
+        contested_isin_count=conn.execute(
+            """
+            SELECT COUNT(*) c FROM (
+              SELECT isin FROM transaction_norm
+               WHERE instrument_type = 'Aktie' AND isin <> ''
+               GROUP BY isin HAVING COUNT(DISTINCT lei) > 1
+            )
+            """
+        ).fetchone()["c"],
         computed_at=_iso_now(),
     )
 
@@ -121,11 +132,21 @@ def meta(conn: sqlite3.Connection) -> schemas.Meta:
 # leaderboard can aggregate any nature / date range / instrument / role group in
 # the browser. With the default natures (the counted ones) over a preset window
 # it must reproduce agg_company_period exactly — `insyn doctor` checks that.
-_FACTS_SQL = """
+#
+# `shares` is the volume of a row in the share class the company's price is
+# quoted for: its primary ISIN AND a share instrument type. FI files options
+# and warrants under the underlying's ISIN, so the ISIN alone would average
+# option premiums into the price paid — and a free allotment filed as a
+# Förvärv at 0 SEK is not a price paid either.
+_FACTS_SQL = f"""
 SELECT COALESCE(a.canonical_lei, n.lei) AS lei, n.transaction_date, n.pdmr,
-       n.position, n.nature, n.instrument_type, n.gross_value_sek
+       n.position, n.nature, n.instrument_type, n.gross_value_sek,
+       CASE WHEN n.isin <> '' AND n.isin = c.primary_isin
+             AND COALESCE(n.instrument_type, '') IN ({_SHARES_SQL})
+             AND n.price > 0 THEN n.volume END AS shares
   FROM transaction_norm n
   LEFT JOIN issuer_alias a ON a.alias_lei = n.lei
+  LEFT JOIN company c ON c.lei = COALESCE(a.canonical_lei, n.lei)
  WHERE n.value_exclude_reason IS NULL
    AND n.transaction_date BETWEEN :start AND :end
  ORDER BY n.transaction_date, n.published_at, n.raw_id
@@ -152,6 +173,20 @@ def short_name(name: str) -> str:
     return t if len(t) >= 2 else s
 
 
+def _natures(conn: sqlite3.Connection) -> list[schemas.FactsNature]:
+    """nature_map in seed order — the order the leaderboard lists them in."""
+    return [
+        schemas.FactsNature(name=r["karaktar"], direction=r["direction"],
+                            category=r["category"] or "", default=bool(r["counted"]))
+        for r in conn.execute(
+            "SELECT karaktar, direction, category, counted FROM nature_map ORDER BY rowid")
+    ]
+
+
+# FactsYear's parallel arrays, in order.
+_FACTS_COLUMNS = "dcpnirvq"
+
+
 class Facts(NamedTuple):
     meta: schemas.FactsMeta
     years: list[schemas.FactsYear]
@@ -165,10 +200,8 @@ def facts(conn: sqlite3.Connection,
     epoch = date.fromisoformat(config.FI_EARLIEST)
     roles = positions.Classifier.load(conn)
 
-    natures = conn.execute(
-        "SELECT karaktar, direction, category, counted FROM nature_map ORDER BY rowid"
-    ).fetchall()
-    nature_ix = {r["karaktar"]: k for k, r in enumerate(natures)}
+    natures = _natures(conn)
+    nature_ix = {n.name: k for k, n in enumerate(natures)}
 
     rows = conn.execute(_FACTS_SQL, {"start": span.start, "end": span.end}).fetchall()
 
@@ -190,7 +223,7 @@ def facts(conn: sqlite3.Connection,
         tx = r["transaction_date"]
         if tx not in day:
             day[tx] = (date.fromisoformat(tx) - epoch).days
-        year = cols.setdefault(int(tx[:4]), {k: [] for k in "dcpnirv"})
+        year = cols.setdefault(int(tx[:4]), {k: [] for k in _FACTS_COLUMNS})
         seen = people[r["lei"]]
         pdmr = r["pdmr"]
         if pdmr is not None and pdmr not in seen:
@@ -202,14 +235,17 @@ def facts(conn: sqlite3.Connection,
         year["i"].append(instrument_ix[r["instrument_type"]])
         year["r"].append(roles.mask(r["position"]))
         year["v"].append(round(r["gross_value_sek"]))
+        year["q"].append(round(r["shares"]) if r["shares"] else 0)
 
     info = {
         r["lei"]: r
         for r in conn.execute(
             "SELECT c.lei, c.display_name, c.raw_ticker, c.figi_name, "
-            "y.symbol AS yahoo_symbol, mc.market_cap_sek "
+            "y.symbol AS yahoo_symbol, mc.market_cap_sek, "
+            "CASE WHEN mc.as_of >= :fresh THEN mc.price_sek END AS price_sek "
             "FROM company c LEFT JOIN yahoo_symbol y ON y.isin = c.primary_isin "
-            "LEFT JOIN market_cap_current mc ON mc.lei = c.lei"
+            "LEFT JOIN market_cap_current mc ON mc.lei = c.lei",
+            {"fresh": (config.today() - timedelta(days=config.PRICE_MAX_AGE_DAYS)).isoformat()},
         )
     }
     companies = []
@@ -220,10 +256,14 @@ def facts(conn: sqlite3.Connection,
             lei=lei, name=name, short_name=short_name(name),
             ticker=_ticker(co["raw_ticker"], co["figi_name"], co["yahoo_symbol"]) if co else None,
             market_cap=co["market_cap_sek"] if co else None,
+            price=co["price_sek"] if co else None,
         ))
 
+    # The year files' columns are in the hash too: a year file cached from a
+    # deploy before a column existed shares every index with today's, and the
+    # client would read the missing column as undefined.
     build = hashlib.sha256(json.dumps(
-        [epoch.isoformat(), leis, [r["karaktar"] for r in natures], instruments,
+        [_FACTS_COLUMNS, epoch.isoformat(), leis, [n.name for n in natures], instruments,
          list(config.POSITION_GROUPS)], ensure_ascii=False,
     ).encode()).hexdigest()[:16]
     now = _iso_now()
@@ -237,11 +277,7 @@ def facts(conn: sqlite3.Connection,
         windows=windows,
         years=[y.year for y in years],
         companies=companies,
-        natures=[
-            schemas.FactsNature(name=r["karaktar"], direction=r["direction"],
-                                category=r["category"] or "", default=bool(r["counted"]))
-            for r in natures
-        ],
+        natures=natures,
         instruments=[schemas.FactsInstrument(name=k, rows=instrument_rows[k])
                      for k in instruments],
         position_groups=list(config.POSITION_GROUPS),
@@ -267,12 +303,13 @@ def board(f: Facts) -> schemas.Board:
     acc: dict[int, dict] = {}
     rows = 0
     for y in f.years:
-        for d, c, p, n, v in zip(y.d, y.c, y.p, y.n, y.v, strict=True):
+        for d, c, p, n, v, q in zip(y.d, y.c, y.p, y.n, y.v, y.q, strict=True):
             sign = direction[n]
             if sign is None or not lo <= d <= hi:
                 continue
             a = acc.setdefault(c, {"buy": 0, "sell": 0, "tx": 0, "latest": d,
-                                   "buyers": set(), "sellers": set()})
+                                   "buyers": set(), "sellers": set(),
+                                   "buy_q": 0, "buy_qv": 0, "sell_q": 0, "sell_qv": 0})
             a["tx"] += 1
             rows += 1
             a["latest"] = max(a["latest"], d)
@@ -280,18 +317,26 @@ def board(f: Facts) -> schemas.Board:
                 a["buy"] += v
                 if p >= 0:
                     a["buyers"].add(p)
+                if q > 0:
+                    a["buy_q"] += q
+                    a["buy_qv"] += v
             elif sign < 0:
                 a["sell"] += v
                 if p >= 0:
                     a["sellers"].add(p)
+                if q > 0:
+                    a["sell_q"] += q
+                    a["sell_qv"] += v
 
     entries = []
     for c, a in sorted(acc.items()):
         co = m.companies[c]
         entries.append(schemas.BoardEntry(
             lei=co.lei, name=co.name, short_name=co.short_name, ticker=co.ticker,
-            market_cap=co.market_cap, buy=a["buy"], sell=a["sell"], tx=a["tx"],
-            buyers=len(a["buyers"]), sellers=len(a["sellers"]), latest=a["latest"],
+            market_cap=co.market_cap, price=co.price, buy=a["buy"], sell=a["sell"],
+            buy_q=a["buy_q"], buy_qv=a["buy_qv"], sell_q=a["sell_q"], sell_qv=a["sell_qv"],
+            tx=a["tx"], buyers=len(a["buyers"]), sellers=len(a["sellers"]),
+            latest=a["latest"],
         ))
     return schemas.Board(build=m.build, epoch=m.epoch, period=w.period, start=w.start,
                          end=w.end, rows=rows, entries=entries, computed_at=m.computed_at)
@@ -310,6 +355,7 @@ def company_index(conn: sqlite3.Connection) -> schemas.CompanyIndex:
         companies=[
             schemas.CompanyIndexEntry(
                 lei=r["lei"], name=r["display_name"] or r["lei"],
+                short_name=short_name(r["display_name"] or r["lei"]),
                 ticker=_ticker(r["raw_ticker"], r["figi_name"], r["yahoo_symbol"]),
             )
             for r in rows
@@ -380,9 +426,6 @@ def _recent(conn: sqlite3.Connection, lei: str) -> list[sqlite3.Row]:
 #                  listed (acquired, merged, delisted)
 #   no_ticker      filing, but no listing of its shares was found
 #   no_quote       a ticker, but the price source returned no market cap
-_SHARES_SQL = ", ".join(f"'{t}'" for t in config.SHARE_INSTRUMENT_TYPES)
-
-
 def _unverifiable_reason(conn: sqlite3.Connection, lei: str,
                          ticker: str | None) -> str | None:
     r = conn.execute(
@@ -490,43 +533,93 @@ def company_transactions(
     )
 
 
+# ── tx-index.json + tx/{month}.json ────────────────────────────────────────
+_TX_FEED_SQL = """
+SELECT n.transaction_date, n.published_at, COALESCE(a.canonical_lei, n.lei) AS lei,
+       n.issuer_name, n.pdmr, n.position, n.nature, n.instrument_type, n.volume, n.price, n.currency,
+       CASE WHEN n.value_exclude_reason IS NULL THEN n.gross_value_sek END AS value_sek,
+       n.sign, n.is_counted, n.exclude_reason
+  FROM transaction_norm n
+  LEFT JOIN issuer_alias a ON a.alias_lei = n.lei
+ ORDER BY n.transaction_date DESC, n.published_at DESC, n.raw_id DESC   -- _TX_ORDER
+"""
+
+
+def _compact(x: float | None) -> float | int | None:
+    """1000.0 -> 1000: a whole number ships without its '.0'."""
+    return int(x) if x is not None and x == int(x) else x
+
+
+def transaction_months(
+    conn: sqlite3.Connection, windows: list[schemas.PeriodWindow] | None = None,
+) -> tuple[schemas.TxIndex, list[schemas.TxMonth]]:
+    """Every transaction_norm row — counted or not, names included — split by
+    transaction month for the register-wide transaction list."""
+    now = _iso_now()
+    by_month: dict[str, list[list]] = {}
+    for r in conn.execute(_TX_FEED_SQL):
+        value = r["value_sek"]
+        by_month.setdefault(r["transaction_date"][:7], []).append([
+            r["transaction_date"], r["published_at"], r["lei"], r["issuer_name"],
+            r["pdmr"], r["position"],
+            r["nature"], r["instrument_type"] or "", _compact(r["volume"]),
+            _compact(r["price"]), r["currency"], None if value is None else round(value),
+            r["sign"], r["is_counted"], r["exclude_reason"],
+        ])
+    months = [schemas.TxMonth(month=m, count=len(rows), rows=rows, computed_at=now)
+              for m, rows in sorted(by_month.items(), reverse=True)]
+    index = schemas.TxIndex(
+        fields=list(schemas.TX_FIELDS),
+        months=[schemas.TxMonthEntry(month=m.month, count=m.count) for m in months],
+        windows=windows if windows is not None else period_windows(conn),
+        natures=_natures(conn),
+        row_count=sum(m.count for m in months),
+        computed_at=now,
+    )
+    return index, months
+
+
 # ── data-quality.json ──────────────────────────────────────────────────────
 def data_quality(conn: sqlite3.Connection) -> schemas.DataQuality:
+    """The not-counted page. Suspect rows are the ones whose SEK value is not
+    believed — value_exclude_reason, not exclude_reason, so a pledge filed with
+    a total in the price column is listed too: no leaderboard filter can ever
+    add it back."""
     rows = conn.execute(
         """
         SELECT n.lei, COALESCE(co.display_name, n.issuer_name) AS name,
-               n.transaction_date, n.published_date, n.nature, n.volume, n.price,
-               n.currency, n.gross_value_sek, n.exclude_reason, n.issuer_name,
-               mc.market_cap_sek AS market_cap
+               n.transaction_date, n.published_date, n.nature, n.instrument_type,
+               n.volume, n.price, n.currency, n.gross_value_sek, n.exclude_reason,
+               n.value_exclude_reason, n.issuer_name, mc.market_cap_sek AS market_cap
           FROM transaction_norm n
           LEFT JOIN company co ON co.lei = n.lei
           LEFT JOIN market_cap_current mc ON mc.lei = n.lei
-         WHERE n.verification = 'outlier'
-         ORDER BY n.gross_value_sek DESC
+         WHERE n.value_exclude_reason IN ('outlier', 'implausible_unit_price')
+         ORDER BY n.gross_value_sek DESC, n.raw_id
         """
     ).fetchall()
-    contested = conn.execute(
-        """
-        SELECT COUNT(*) c FROM (
-          SELECT isin FROM transaction_norm
-           WHERE instrument_type = 'Aktie' AND isin <> ''
-           GROUP BY isin HAVING COUNT(DISTINCT lei) > 1
+    by_reason = {
+        r["reason"]: r["n"]
+        for r in conn.execute(
+            "SELECT COALESCE(exclude_reason, '_counted') reason, COUNT(*) n "
+            "FROM transaction_norm WHERE is_counted IS NOT NULL "
+            "GROUP BY reason ORDER BY n DESC"
         )
-        """
-    ).fetchone()["c"]
+    }
     return schemas.DataQuality(
-        outlier_count=len(rows),
-        outliers=[
+        suspect_count=len(rows),
+        suspects=[
             schemas.DataQualityEntry(
                 lei=r["lei"], name=r["name"], transaction_date=r["transaction_date"],
                 published_date=r["published_date"], nature=r["nature"],
+                instrument_type=r["instrument_type"] or "",
                 volume=r["volume"], price=r["price"], currency=r["currency"],
                 gross_value_sek=r["gross_value_sek"], market_cap=r["market_cap"],
-                exclude_reason=r["exclude_reason"],
+                exclude_reason=r["exclude_reason"], suspect=r["value_exclude_reason"],
                 fi_search_url=FI_SEARCH.format(issuer=r["issuer_name"].replace(" ", "+")),
             )
             for r in rows
         ],
-        contested_isin_count=contested,
+        by_reason=by_reason,
         computed_at=_iso_now(),
     )

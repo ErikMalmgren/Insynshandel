@@ -489,6 +489,34 @@ def test_provider_order_first_hit_wins(companies_built):
     assert got[leis[1]] == (3e9, "p2")
 
 
+class PriceProvider:
+    name = "priced"
+
+    def __init__(self, quotes):
+        self.quotes = quotes  # lei -> (currency, price)
+
+    def symbol_for(self, company):
+        return company.lei if company.lei in self.quotes else None
+
+    def fetch(self, companies, *, progress=None):
+        return [MarketCapQuote(lei, 1e9, ccy, "2026-09-08", self.name, price=price)
+                for lei, (ccy, price) in self.quotes.items()], []
+
+
+def test_share_price_is_written_in_sek_and_pence_are_pounds(companies_built):
+    companies_built.execute(
+        "INSERT INTO fx_rate (currency, rate_date, sek_per_unit) VALUES ('GBP', '2026-09-01', 12.5)")
+    a, b, c, d = [r["lei"] for r in companies_built.execute("SELECT lei FROM company LIMIT 4")]
+    reference.marketcaps(companies_built, providers=[PriceProvider({
+        a: ("SEK", 107.85), b: ("GBp", 4003.0), c: ("JPY", 900.0), d: ("SEK", None)})])
+    got = {r["lei"]: r["price_sek"] for r in companies_built.execute(
+        "SELECT lei, price_sek FROM market_cap_current")}
+    assert got[a] == pytest.approx(107.85)
+    assert got[b] == pytest.approx(4003.0 / 100 * 12.5)    # pence, not pounds
+    assert got[c] is None                                   # no rate: no guess
+    assert got[d] is None                                   # no price quoted
+
+
 def test_manual_provider_alone_completes(companies_built, monkeypatch, tmp_path):
     seed = tmp_path / "market_cap_manual.csv"
     lei = companies_built.execute("SELECT lei FROM company LIMIT 1").fetchone()[0]

@@ -71,10 +71,12 @@ class YahooQueryProvider:
             cap = q.get("marketCap")
             for c in group:
                 if cap:
+                    price = q.get("regularMarketPrice")
                     quotes.append(MarketCapQuote(
                         lei=c.lei, market_cap=float(cap),
                         currency=str(q.get("currency") or "SEK"),
                         as_of=today, source=self.name,
+                        price=float(price) if price else None,
                     ))
                 else:
                     failures.append(FetchFailure(c.lei, symbol, "no marketCap in batch answer"))

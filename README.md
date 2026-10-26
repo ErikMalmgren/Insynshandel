@@ -164,15 +164,20 @@ Then open <http://localhost:8000>.
 The export contains:
 
 ```
-meta.json                        coverage span, missing days, row counts, last ingest
-data-quality.json                excluded outliers, ISINs filed under >1 LEI
-facts-meta.json                  the leaderboard's companies, natures, instruments,
-                                 role groups and preset windows
+meta.json                        coverage span, missing days, row counts, last ingest,
+                                 ISINs filed under >1 LEI
+data-quality.json                rows per exclude reason, every row whose value is not
+                                 believed (outlier, implausible_unit_price)
+facts-meta.json                  the leaderboard's companies (with market cap and share
+                                 price), natures, instruments, role groups, preset windows
 facts/{year}.json                every row with a sound SEK value, any nature,
                                  columnar — the leaderboard aggregates these
-companies.json                   lei, name, ticker
+board.json                       the leaderboard's landing view (30 days), precomputed
+companies.json                   lei, name, short name, ticker
 company/{lei}.json               per-company totals + recent transactions
 company-tx/{lei}.json            per-company full transaction history (loaded on demand)
+tx-index.json                    the transaction list's months, natures, preset windows
+tx/{YYYY-MM}.json                every filed row of a transaction month, names included
 ```
 
 ## CLI

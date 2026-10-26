@@ -34,8 +34,9 @@ from .fx import FxTable
 #
 # `no_fx_series` and `no_fx_rate` are the same branch split by cause: the
 # Riksbank publishes no series for this currency at all (permanent, listed in
-# config.FX_NO_SERIES), versus we simply have not fetched the rate (fixable,
-# and a hard `doctor` failure). Never collapse them — the second is a bug.
+# config.FX_NO_SERIES) or stopped before this date (config.FX_SERIES_END),
+# versus we simply have not fetched the rate (fixable, and a hard `doctor`
+# failure). Never collapse them — the second is a bug.
 EXCLUDE_REASONS = (
     "no_lei", "not_current", "nature_not_counted", "volume_unit",
     "unparseable_number", "no_fx_series", "no_fx_rate",
@@ -143,10 +144,14 @@ def classify(conn: sqlite3.Connection) -> ClassifySummary:
         canon = alias.get(r["lei"], r["lei"])
         mc = mcap.get(canon)  # SEK or None
 
+        ended = config.FX_SERIES_END.get(r["currency"])
+        no_series = r["currency"] in config.FX_NO_SERIES or (
+            ended is not None and r["transaction_date"] > ended)
+
         gross_value = fx_rate = fx_date = gross_sek = None
         if r["volume"] is not None and r["price"] is not None:
             gross_value = r["volume"] * r["price"]
-            hit = fx.rate(r["currency"], r["transaction_date"])
+            hit = None if no_series else fx.rate(r["currency"], r["transaction_date"])
             if hit is not None:
                 fx_rate, fx_date = hit.sek_per_unit, hit.rate_date
                 gross_sek = gross_value * fx_rate
@@ -174,8 +179,7 @@ def classify(conn: sqlite3.Connection) -> ClassifySummary:
         elif r["volume"] is None or r["price"] is None:
             after = "unparseable_number"
         elif gross_sek is None:
-            after = ("no_fx_series" if r["currency"] in config.FX_NO_SERIES
-                     else "no_fx_rate")
+            after = "no_fx_series" if no_series else "no_fx_rate"
         elif _implausible_price(r, fx_rate, gross_sek):
             after = "implausible_unit_price"
         elif verification == "outlier":
