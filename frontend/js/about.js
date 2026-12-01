@@ -33,10 +33,12 @@ function facts(m) {
         + `(${fmt.pct(m.counted_rows / m.norm_rows).replace('+', '')})`);
     row('Market caps', `${fmt.int(m.market_caps_known)} issuers have one`);
     row('Currencies', m.currencies.join(' '));
-    row('Verification',
-        `${fmt.int(m.verification.ok || 0)} ok · `
-        + `${fmt.int(m.verification.unverifiable || 0)} unverifiable · `
-        + `${fmt.int(m.verification.outlier || 0)} outlier`);
+    row('Verification', el('a', {
+        href: 'excluded.html',
+        text: `${fmt.int(m.verification.ok || 0)} ok · `
+            + `${fmt.int(m.verification.unverifiable || 0)} unverifiable · `
+            + `${fmt.int(m.verification.outlier || 0)} outlier`,
+    }));
     row('Computed', stamp(m.computed_at));
     return dl;
 }
