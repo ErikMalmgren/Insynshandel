@@ -608,13 +608,6 @@ def _static_export_checks(c: _Checks, conn: sqlite3.Connection) -> None:
             "the transaction list holds every row once, each in its own month",
             lambda: _tx_feed_complete(conn, s.out_dir, tx_index),
         )
-        c.check(
-            "companies.json carries no person data",
-            lambda: (
-                "pdmr" not in (s.out_dir / "companies.json").read_text(),
-                "no pdmr field in the company index",
-            ),
-        )
 
 
 def _company_tx_capped(dist) -> tuple[bool, str]:

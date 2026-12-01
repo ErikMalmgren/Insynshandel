@@ -10,7 +10,7 @@ serializing its Pydantic model (:mod:`insynshandel.schemas`).
                                                   the leaderboard aggregates)
     dist/board.json                              (the leaderboard's landing
                                                   view, precomputed from facts)
-    dist/companies.json                          (lei, name, ticker — no pdmr)
+    dist/companies.json                          (lei, name, ticker)
     dist/company/{lei}.json                      (detail + recent tx, capped)
     dist/company-tx/{lei}.json                   (full tx history, compact —
                                                   fetched only on demand)

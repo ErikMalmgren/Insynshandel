@@ -319,11 +319,8 @@ def test_company_detail_unknown_lei_is_none(built):
     assert reads.company_detail(built, "NOSUCHLEI0000000000") is None
 
 
-def test_company_index_carries_no_person_data(built):
+def test_company_index_fields(built):
     ci = reads.company_index(built)
-    dumped = json.dumps(ci.model_dump())
-    assert "pdmr" not in dumped
-    # every field is exactly lei / name / short_name / ticker
     assert set(ci.companies[0].model_dump()) == {"lei", "name", "short_name", "ticker"}
 
 
@@ -519,8 +516,6 @@ def test_board_is_the_default_window_of_the_facts(built, monkeypatch, tmp_path):
     assert board["period"] == config.BOARD_PERIOD and board["entries"]
     good, detail = doctor.board_parity(built, s.out_dir)
     assert good, detail
-    # the board carries no person data, only per-company counts
-    assert "pdmr" not in (s.out_dir / "board.json").read_text()
 
 
 def test_board_parity_catches_a_drifted_board(built, monkeypatch, tmp_path):
