@@ -5,19 +5,32 @@
 #   build → export → doctor → re-upload the DB → assemble `site/`.
 #   Job `deploy`: publish `site/` to this repo's Pages (insyn.malmgren.dev).
 #
-#   A scheduled daytime tick whose fetch changed nothing stops after the fetch:
-#   no build, no re-upload, no deploy. Nightly, manual and push runs always
-#   publish — the aggregate windows slide with the date, and a code or seed
-#   change alters the output without any new data.
+#   Clock: the Cloudflare Worker `insyn-scheduler` (Europe/Stockholm time)
+#   dispatches this workflow with `mode`:
+#     tick    — every 15 min, Mon–Fri 06:00–20:59. Stops after the fetch when
+#               nothing changed: no build, no re-upload, no deploy.
+#     nightly — 03:07 daily. Heals gaps + 90-day re-scan, always publishes.
+#     full    — default for a manual run; push runs behave the same. Always
+#               publishes — the aggregate windows slide with the date, and a
+#               code or seed change alters the output without any new data.
+#   GitHub's own `schedule:` is not used: it is best-effort and dropped most
+#   of the 15-min runs.
 #
 #   Needs Settings → Pages → Source: "GitHub Actions". The custom domain is
 #   set there too (an Actions deploy ignores a CNAME file).
 #   Optional secret: `OPENFIGI_API_KEY`.
 # ─────────────────────────────────────────────────────────────────────────────
 name: ingest
+run-name: "ingest · ${{ inputs.mode || github.event_name }}"
 
 on:
-  workflow_dispatch: {}          # manual run
+  workflow_dispatch:             # the Worker, or a manual run
+    inputs:
+      mode:
+        description: "tick = fetch, publish only if changed · nightly = gaps + 90-day re-scan · full = fetch 7 days and always publish"
+        type: choice
+        options: [full, tick, nightly]
+        default: full
   push:                          # publish code / seed changes without waiting
     branches: [main]
     paths:
@@ -27,14 +40,10 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/ingest.yml"
-  schedule:
-    # GitHub cron is UTC; CET is UTC+1 (UTC+2 under DST), so these drift ±1h
-    # across the year — that is fine, the windows have an hour of slack.
-    # Off the hour on purpose: GitHub delays (and drops) :00 runs under load.
-    - cron: "7-59/15 5-19 * * 1-5"   # ~06:00–20:00 CET, Mon–Fri — 15-min poll
-    - cron: "0 2 * * *"          # ~03:00 CET, nightly — gaps + 90-day re-scan
 
-# Never let two runs write the database at once.
+# Never let two runs write the database at once. Note: GitHub keeps at most
+# ONE pending run per group — a newer pending run cancels an older pending
+# one. Harmless for ticks; it is why the nightly sits hours away from them.
 concurrency:
   group: ingest
   cancel-in-progress: false
@@ -44,6 +53,9 @@ permissions: {}                  # granted per job below
 jobs:
   ingest:
     runs-on: ubuntu-latest
+    # A hung fetch would otherwise hold the `ingest` lock for 6 h and block
+    # every tick behind it. Set to roughly 2× your slowest nightly.
+    timeout-minutes: 60
     permissions:
       contents: write            # gh release upload/download on this repo
     outputs:
@@ -51,11 +63,11 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       OPENFIGI_API_KEY: ${{ secrets.OPENFIGI_API_KEY }}
-      # nightly cron => deep re-scan; everything else => cheap incremental
-      RECENT_DAYS: ${{ github.event.schedule == '0 2 * * *' && '90' || '7' }}
-      IS_NIGHTLY: ${{ github.event.schedule == '0 2 * * *' }}
-      # publish even when the fetch changed nothing: nightly, manual, push
-      FULL_RUN: ${{ github.event_name != 'schedule' || github.event.schedule == '0 2 * * *' }}
+      # `inputs.mode` is empty on push, which counts as a full run.
+      RECENT_DAYS: ${{ inputs.mode == 'nightly' && '90' || '7' }}
+      IS_NIGHTLY: ${{ inputs.mode == 'nightly' }}
+      # publish even when the fetch changed nothing: everything but a tick
+      FULL_RUN: ${{ inputs.mode != 'tick' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -166,6 +178,7 @@ jobs:
     needs: ingest
     if: needs.ingest.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       pages: write
       id-token: write
