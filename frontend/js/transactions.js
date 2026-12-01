@@ -6,8 +6,6 @@
  * `fields` order. Only the months a range touches are fetched, each once
  * (getJSON caches), so searching, filtering and sorting a range already
  * loaded issue no request.
- *
- * Person names render here and in company.js — see the header of insyn.js.
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, dashCell, moneyCell } from './insyn.js?v=6';

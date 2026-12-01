@@ -135,10 +135,10 @@ Fields:
   sold. One person can be in both.
 - `net_pct_of_market_cap`: net value as a percentage of market cap.
 - `transaction_date`: the day of the trade.
-- `person`: a number standing for one reporting person, valid only within that one result.
+- `person`: the reporting person's name as filed.
 - `position`: the person's role as filed, usually in Swedish. VD is CEO, Styrelseledamot is board
   member, Styrelseordförande is chair, Ekonomichef/finanschef/finansdirektör is CFO, and "Annan
-  ledande befattningshavare" is another senior executive. Empty when not given or withheld.
+  ledande befattningshavare" is another senior executive. Empty when not given.
 - `nature`: the transaction type, above.
 - `direction`: buy, sell or neither: which way the row moves the holding.
 - `instrument_type`: Aktie is share, Teckningsoption is subscription warrant, Köpoption is call option,
@@ -155,5 +155,5 @@ Fields:
 
 It can find a company, get one company's totals or transactions for any dates, read the 30-day
 leaderboard, and search or rank all transactions over at most 92 days. It has no share price
-history, no news, no company accounts, no people's names and no search by person. For anything else,
-point to the right page above or to FI.
+history, no news, no company accounts and no search by person. For anything else, point to the right
+page above or to FI.

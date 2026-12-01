@@ -9,7 +9,7 @@ VOLVO_CAR = "5299000EAMGGBEYP7J33"
 BIG = "BIGCOMPANY0000000001"
 NOW = "2026-12-01T08:20:11+01:00"
 
-# Every insider here. No request may ever contain one of these.
+# Every insider here.
 NAMES = ["Ålice Testsson", "Bertil Provström", "Cecilia Fixtür"]
 
 
@@ -30,7 +30,7 @@ VOLVO_TX = [
     _tx("2026-11-15", NAMES[0], "Styrelseledamot", "Förvärv", 1, 500.0, 290.0),
     _tx("2026-11-14", NAMES[2], "Styrelseledamot", "Tilldelning", 0, 50.0, 0.0,
         counted=False, reason="nature_not_counted"),
-    # the free-text years: the name is in the position too
+    # the free-text years: the position may hold the name too
     _tx("2017-03-01", NAMES[1], "VD Bertil Provström", "Förvärv", 1, 10.0, 100.0),
 ]
 

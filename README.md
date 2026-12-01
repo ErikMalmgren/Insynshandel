@@ -89,22 +89,6 @@ no_lei → not_current → nature_not_counted → volume_unit → unparseable_nu
 - Market caps are missing for close to half the issuers, whose totals are
   *unverifiable*. Their company page says why that is most likely.
 
-## What this deliberately does not have
-
-**No person index.** The names in the register belong to private individuals,
-and republishing them in a more searchable form than the regulator does is a
-different act under GDPR. Names appear only on a company's own transaction
-list, and can be searched there — FI's own search client finds filings by
-person name, so that is no more searchable than the regulator already makes
-it. There is no person page, no search across companies, and no name column
-on the leaderboard. `companies.json` carries no names of people at all.
-
-The leaderboard's fact files carry two person-derived fields, neither a name:
-a number per person that only means something within one company (it counts
-distinct buyers and sellers, and cannot follow anyone across companies), and a
-coarse role group (VD, CFO, Styrelse…) mapped from FI's free-text position by
-`data/seed/position_group.csv`.
-
 ## The chat widget
 
 Every page but the 404 has a chat where visitors ask Claude about the data with
@@ -118,8 +102,8 @@ visitor asks.
   from the API.
 - `frontend/js/chat-config.js` holds this site's settings and system prompt.
 - `frontend/js/chat-tools.js` holds the lookups Claude may make. They read the
-  JSON above, in the visitor's browser, and **strip people's names** before a
-  row leaves it. Totals are added up there, not by the model.
+  JSON the site publishes, in the visitor's browser. Totals are added up there,
+  not by the model.
 - `frontend/chat-context.md` is the site description and data dictionary sent
   with each conversation. Update it when the rules or the JSON change.
 
@@ -193,7 +177,10 @@ data-quality.json                rows per exclude reason, every row whose value 
 facts-meta.json                  the leaderboard's companies (with market cap and share
                                  price), natures, instruments, role groups, preset windows
 facts/{year}.json                every row with a sound SEK value, any nature,
-                                 columnar — the leaderboard aggregates these
+                                 columnar — the leaderboard aggregates these. People
+                                 are numbers within one company, to count distinct
+                                 buyers and sellers; positions are role groups, from
+                                 data/seed/position_group.csv
 board.json                       the leaderboard's landing view (30 days), precomputed
 companies.json                   lei, name, short name, ticker
 company/{lei}.json               per-company totals + recent transactions

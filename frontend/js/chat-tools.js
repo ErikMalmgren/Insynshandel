@@ -5,11 +5,6 @@
  * publishes, through insyn.js, so a file is fetched once per page. None of
  * them takes a URL or a path.
  *
- * NO NAMES OF PEOPLE LEAVE THIS FILE. `pdmr` is in company-tx and tx, and a
- * lookup is sent to a third party, so people become numbers that mean
- * something only within one result. There is no search by person either. The
- * browser test that checks this greps the request bodies.
- *
  * Totals are added up here, over every matching row, before the list is cut
  * to size: the model is never asked to do arithmetic, and a truncated list
  * cannot make a sum wrong.
@@ -79,22 +74,6 @@
 
     /* FI's text columns carry non-breaking spaces and the odd essay */
     const tidy = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-
-    /* Before 2018 the position is free text, and may hold the name itself. */
-    function position(row) {
-        const text = tidy(row.position);
-        const surname = tidy(row.pdmr).split(' ').pop().toLocaleLowerCase('sv');
-        const words = text.toLocaleLowerCase('sv').split(/[^\p{L}]+/u);
-        return surname.length > 1 && words.includes(surname) ? '' : text;
-    }
-
-    function numberer() {
-        const seen = new Map();
-        return (name) => {
-            if (!seen.has(name)) seen.set(name, seen.size + 1);
-            return seen.get(name);
-        };
-    }
 
     /* Rows as arrays under one list of column names, cut until they fit. */
     function table(columns, rows, matching, rest, max = MAX_ROWS) {
@@ -241,7 +220,7 @@
     const companyTransactions = {
         name: 'get_company_transactions',
         description: 'One company\'s insider transactions over any dates since 2016-07-01, newest first, with totals '
-            + 'over all of them. People are numbered within the result.',
+            + 'over all of them.',
         input_schema: object({ lei: LEI, from: FROM, to: TO, counted_only: COUNTED }, ['lei']),
         async run(input) {
             const code = lei(input.lei);
@@ -257,9 +236,8 @@
                 .filter((r) => r.transaction_date >= from && r.transaction_date <= to)
                 .map((r) => ({ ...r, counted: Boolean(r.is_counted), value: r.gross_value_sek }));
             const listed = input.counted_only === false ? inRange : inRange.filter((r) => r.counted);
-            const person = numberer();
             const rows = listed.map((r) => [
-                r.transaction_date, person(r.pdmr), position(r), r.nature, bought(r), tidy(r.instrument_type),
+                r.transaction_date, tidy(r.pdmr), tidy(r.position), r.nature, bought(r), tidy(r.instrument_type),
                 tidy(r.instrument_name), r.volume, r.price, r.currency, round(r.value),
                 ...(input.counted_only === false ? [r.counted ? null : r.exclude_reason] : []),
             ]);
@@ -421,8 +399,7 @@
             const ordered = matching.slice().sort(sort === 'value'
                 ? (a, b) => (b.value || 0) - (a.value || 0)
                 : (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-            const person = numberer();
-            const rows = ordered.map((r) => [r.date, r.lei, nameOf(r), person(r.pdmr), position(r), r.nature,
+            const rows = ordered.map((r) => [r.date, r.lei, nameOf(r), tidy(r.pdmr), tidy(r.position), r.nature,
                 bought(r), tidy(r.instrument), r.value,
                 ...(all ? [r.counted ? null : r.reason] : [])]);
             return {

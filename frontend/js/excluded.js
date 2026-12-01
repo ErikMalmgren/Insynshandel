@@ -3,8 +3,6 @@
  * Everything from data-quality.json: every row's exclude_reason, counted, and
  * the rows whose value is not believed (value_exclude_reason is outlier or
  * implausible_unit_price), one by one.
- *
- * No person field is read here — the file carries none.
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, dashCell, moneyCell, mcapCell }

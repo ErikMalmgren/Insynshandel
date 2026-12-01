@@ -16,8 +16,8 @@
  * aggregated by the export from the same fact rows, and paints before
  * facts-meta.json or any year file arrives — see "the landing view" below.
  *
- * No person name is read here — see the header of insyn.js. A fact row
- * carries a per-company person number and a role-group bitmask, nothing more.
+ * A fact row carries its person as a number within the company, to count
+ * distinct buyers and sellers, and its position as a role-group bitmask.
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, moneyCell, mcapCell, pctCell, dashCell,

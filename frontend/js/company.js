@@ -1,17 +1,8 @@
 /* company.js — company.html.
  *
  * Two modes: `?lei=` renders one company, no query renders a picker over
- * companies.json so the nav link has somewhere to land.
- *
- * THIS IS THE ONLY FILE ON THE SITE THAT RENDERS `pdmr` OR `position`
- * verbatim. Names belong on a company's own transaction list and nowhere
- * else: no person page, no name column on the leaderboard, no search across
- * companies. Within one company's list they are searchable — FI's own
- * search client already finds a filing by the reporting person's name, so
- * that makes nothing more findable than the regulator does. (The leaderboard
- * filters on a coarse role group and counts people by a per-company number —
- * see insyn.js.) The picker below filters on company name and ticker only —
- * the same two fields companies.json carries, which is not an accident.
+ * companies.json so the nav link has somewhere to land. The picker filters on
+ * company name and ticker.
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, moneyCell, dashCell, stamp, param,
@@ -257,10 +248,7 @@ function periods(c) {
             : null);
 }
 
-/* ---------- the transaction list ----------
- *
- * `pdmr` and `position` appear here and only here.
- */
+/* ---------- the transaction list ---------- */
 
 const instrumentOf = (t) => t.instrument_name || t.instrument_type;
 

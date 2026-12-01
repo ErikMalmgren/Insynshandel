@@ -192,32 +192,24 @@ def test_lookup_text_is_text(chat, api, page):
     assert page.evaluate("window.__pwned") is None
 
 
-# ── names ───────────────────────────────────────────────────────────────────
-
-EVERY_CALL = [
-    ("find_company", {"query": NAMES[0]}),
-    ("get_company_totals", {"lei": VOLVO}),
-    ("get_company_transactions", {"lei": VOLVO, "from": "2016-07-01", "to": "2026-12-01", "counted_only": False}),
-    ("get_company_transactions", {"lei": BIG, **NOVEMBER}),
-    ("get_leaderboard", {"limit": 25}),
-    ("search_transactions", {**NOVEMBER, "limit": 60, "counted_only": False}),
-    ("search_transactions", {**NOVEMBER, "group_by": "company"}),
-]
+# ── people, as filed ────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("name, args", EVERY_CALL, ids=lambda v: v if isinstance(v, str) else None)
-def test_no_names_in_any_result(chat, api, name, args):
-    is_error, content = run(chat, api, name, args)
-    assert not is_error, content
-    for person in NAMES:
-        for part in person.split():
-            assert part.casefold() not in content.casefold()
+@pytest.mark.parametrize("name, args", [
+    ("get_company_transactions", {"lei": VOLVO, **NOVEMBER, "counted_only": False}),
+    ("search_transactions", {**NOVEMBER, "sort": "value", "limit": 60, "counted_only": False}),
+])
+def test_people_come_as_filed(chat, api, name, args):
+    got = ok(chat, api, name, args)
+    person = got["columns"].index("person")
+    assert {r[person] for r in got["rows"]} <= set(NAMES)
+    assert got["rows"][0][person] == NAMES[0]
 
 
-def test_position_holding_a_name_is_withheld(chat, api):
+def test_position_comes_as_filed(chat, api):
     got = ok(chat, api, "get_company_transactions", {"lei": VOLVO, "from": "2017-01-01", "to": "2017-12-31"})
     (row,) = got["rows"]
-    assert row[got["columns"].index("position")] == ""
+    assert row[got["columns"].index("position")] == "VD Bertil Provström"
 
 
 # ── the tools ───────────────────────────────────────────────────────────────
@@ -247,7 +239,7 @@ def test_company_transactions(chat, api):
         "buy_value_sek": 445000, "sell_value_sek": 31000, "net_value_sek": 414000,
         "counted_transactions": 3, "distinct_buyers": 1, "distinct_sellers": 1}
     assert got["rows_left_out_of_totals"] == 1
-    assert [r[1] for r in got["rows"]] == [1, 2, 1]                  # same person, same number
+    assert [r[1] for r in got["rows"]] == [NAMES[0], NAMES[1], NAMES[0]]
     assert got["rows"][1][2] == "Verkställande direktör (VD)"        # no-break spaces tidied
     assert [r[4] for r in got["rows"]] == ["buy", "sell", "buy"]
     assert got["truncated"] is False

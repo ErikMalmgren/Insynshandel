@@ -1,17 +1,4 @@
-/* insyn.js — the shared layer: URLs, fetching, formatting, DOM.
- *
- * Person names render in two places: a company's own transaction list
- * (company.js) and the register-wide transaction list (transactions.js),
- * where they can be searched — as FI's own search client can, so that adds
- * nothing the regulator does not. There is still no person page, and no name
- * column on the leaderboard.
- *
- * The leaderboard does use two person-derived fields, neither of them a name:
- * a number per person that is only meaningful within one company (so it can
- * count distinct buyers and sellers, and cannot follow anyone from one
- * company to the next), and a coarse role group (VD, CFO, Styrelse…) to
- * filter on. Both come from the fact export, which carries no `pdmr`.
- */
+/* insyn.js — the shared layer: URLs, fetching, formatting, DOM. */
 
 /* ---------- where the data comes from ----------
  *

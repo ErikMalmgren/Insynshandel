@@ -4,8 +4,6 @@
  * their own (excluded.js). The counting rules themselves are static prose in
  * the page: they are decisions, not data, and they should be readable even if
  * a fetch fails.
- *
- * No person field is read here — see the header of insyn.js.
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, stamp } from './insyn.js?v=6';
