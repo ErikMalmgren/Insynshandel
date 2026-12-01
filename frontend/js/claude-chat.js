@@ -1,0 +1,1193 @@
+/* claude-chat.js — a bring-your-own-key chat widget.
+ *
+ * A classic script with no dependencies: load chat-config.js (and anything
+ * that adds to it, such as chat-tools.js) first, then this, all with `defer`.
+ * Requests go from the visitor's browser straight to the provider. There is no
+ * backend, and nothing here reads the key or any setting from the URL, the
+ * hash or postMessage.
+ *
+ * Two layers. A *provider* owns everything about one vendor's API: URLs, auth,
+ * the request body, the stream format, tool-call wire format, the model list
+ * and what its errors mean. The *widget* below it deals only in the neutral
+ * shapes the provider hands over, so a second provider is a second object, not
+ * a second widget. Only Anthropic is implemented.
+ *
+ * Everything a model, a visitor or a data file wrote reaches the page through
+ * textContent. There is no innerHTML in this file; keep it that way.
+ */
+(function () {
+    'use strict';
+
+    if (window.__claudeChatLoaded) return;
+    window.__claudeChatLoaded = true;
+
+    /* ---------- errors ----------
+     *
+     * `kind` is what the widget acts on; `message` is what the visitor reads.
+     *   invalid_key | browser_blocked | no_access | model_unavailable |
+     *   out_of_credit | spend_cap | rate_limited | overloaded | temporary |
+     *   network | api
+     */
+    class ChatError extends Error {
+        constructor(kind, message) {
+            super(message);
+            this.kind = kind;
+        }
+    }
+
+    const isAbort = (err) => Boolean(err) && err.name === 'AbortError';
+
+    /* ---------- server-sent events ---------- */
+
+    /* Yields the data of each event. Buffers across chunks and decodes as a
+     * stream: a chunk boundary can fall inside an event, between the \r and
+     * the \n of a line ending, or inside a multi-byte character. */
+    async function* sseData(body) {
+        const reader = body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        const dataOf = (block) => block.split(/\r\n|\n|\r/)
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).replace(/^ /, ''))
+            .join('\n');
+
+        try {
+            for (;;) {
+                const { done, value } = await reader.read();
+                buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+                for (;;) {
+                    const end = /\r\n\r\n|\n\n|\r\r/.exec(buffer);
+                    if (!end) break;
+                    const data = dataOf(buffer.slice(0, end.index));
+                    buffer = buffer.slice(end.index + end[0].length);
+                    if (data) yield data;
+                }
+                if (done) {
+                    const data = dataOf(buffer);
+                    if (data) yield data;
+                    return;
+                }
+            }
+        } finally {
+            reader.cancel().catch(() => {});
+        }
+    }
+
+    /* ---------- the Anthropic provider ----------
+     *
+     * Interface, for whoever writes the next one:
+     *   label, assistantLabel, keyUrl, keyHint, defaultApiVersion
+     *   listModels({key, apiVersion, signal})
+     *       -> [{id, name, line, maxTokens, efforts}]
+     *   streamReply({key, apiVersion, model, maxTokens, effort, system,
+     *                messages, tools, noMoreTools, signal})
+     *       -> async iterator of
+     *          {type: 'text', text}
+     *          {type: 'toolCall', call: {id, name, input}}   input null = unreadable
+     *          {type: 'usage', usage: {input, cacheRead, cacheWrite, output}}
+     *              this request's totals so far; may come more than once
+     *          {type: 'stop', reason, reply}
+     *              reason: end | tools | length | context | refusal | other
+     *              reply:  opaque, handed back to assistantMessage()
+     *   userMessage(text), assistantMessage(reply, {dropCalls}),
+     *   assistantText(text), toolResults([{id, content, isError}])
+     *       -> opaque wire messages
+     *   finalizeTurn(messages) -> what a completed turn looks like in history
+     * All of it throws ChatError, or AbortError when the signal fires.
+     */
+    const anthropicProvider = {
+        label: 'Anthropic',
+        assistantLabel: 'Claude',
+        baseUrl: 'https://api.anthropic.com',
+        defaultApiVersion: '2026-10-21',
+        keyUrl: 'https://platform.claude.com/settings/keys',
+        keyHint: 'sk-ant-…',
+
+        headers(key, apiVersion, json) {
+            const headers = {
+                'x-api-key': key,
+                'anthropic-version': apiVersion || this.defaultApiVersion,
+                'anthropic-dangerous-direct-browser-access': 'true',
+            };
+            if (json) headers['content-type'] = 'application/json';
+            return headers;
+        },
+
+        /* fetch, with every way it can fail turned into a ChatError */
+        async request(path, init) {
+            let res;
+            try {
+                res = await fetch(this.baseUrl + path, {
+                    ...init,
+                    credentials: 'omit',
+                    referrerPolicy: 'no-referrer',
+                });
+            } catch (err) {
+                if (isAbort(err)) throw err;
+                throw new ChatError('network', `Could not reach ${this.label}. Check your `
+                    + 'connection, and any content blocker.');
+            }
+            if (res.ok) return res;
+            let body = null;
+            try {
+                body = await res.json();
+            } catch (err) {
+                if (isAbort(err)) throw err;
+                /* not JSON: a gateway error page */
+            }
+            throw this.translateError(res.status, body, res.headers.get('retry-after'));
+        },
+
+        /* Read `type` and `details.error_code`, not prose, wherever the API
+         * gives a code. `status` is null for an error inside a stream. */
+        translateError(status, body, retryAfter) {
+            const error = (body && body.error) || {};
+            const type = error.type || '';
+            const text = error.message || '';
+            const code = (error.details && error.details.error_code) || '';
+            const said = text || (status ? `${this.label} returned error ${status}.`
+                : `${this.label} returned an error.`);
+
+            if (status === 401 || type === 'authentication_error') {
+                /* a *valid* key whose organization forbids browser requests */
+                if (text.startsWith('CORS requests are not allowed')) {
+                    return new ChatError('browser_blocked', 'The key may be fine, but its '
+                        + 'organization or workspace does not allow requests from a browser '
+                        + '(zero data retention and customer-managed encryption keys both block '
+                        + 'them). Use a key from an organization without those settings.');
+                }
+                return new ChatError('invalid_key', `${this.label} rejected that key. It may be `
+                    + 'mistyped, expired or revoked.');
+            }
+            if (status === 402 || type === 'billing_error' || /credit balance/i.test(text)) {
+                return new ChatError('out_of_credit', 'This account is out of credit, or has a '
+                    + `billing problem. Add credit in the ${this.assistantLabel} Console, then try again.`);
+            }
+            if (code === 'enforced_spend_limit_reached' || code === 'contract_spend_limit_reached') {
+                return new ChatError('spend_cap', 'This account has reached its spending limit. '
+                    + `Waiting a moment will not help; see the limits in the ${this.assistantLabel} Console.`);
+            }
+            if (status === 403 || type === 'permission_error') {
+                return new ChatError('no_access', `This key is not allowed to do that. ${said}`);
+            }
+            const aboutModel = /^model\b|\bmodel\b.{0,80}\b(not found|does not exist|unknown|invalid|not available|retired)\b/i;
+            if (type === 'not_found_error' || status === 404
+                || (status === 400 && aboutModel.test(text))) {
+                return new ChatError('model_unavailable', 'That model is not available to this '
+                    + 'key. Pick another one.');
+            }
+            if (status === 429 || type === 'rate_limit_error') {
+                const wait = /^\d+$/.test(retryAfter || '') ? ` Try again in ${retryAfter} s.`
+                    : ' Wait a moment and try again.';
+                return new ChatError('rate_limited', `Too many requests for this account.${wait}`);
+            }
+            if (status === 529 || status === 503 || type === 'overloaded_error') {
+                return new ChatError('overloaded', `${this.label} is overloaded right now. Try again later.`);
+            }
+            if (status >= 500 || type === 'api_error' || type === 'timeout_error') {
+                return new ChatError('temporary', `${this.label} had a temporary problem. Try again.`);
+            }
+            return new ChatError('api', said);
+        },
+
+        async listModels({ key, apiVersion, signal }) {
+            const models = [];
+            let after = null;
+            for (let page = 0; page < 20; page += 1) {
+                /* `lifecycle` is an array parameter; the official SDKs send
+                 * arrays with brackets */
+                const query = new URLSearchParams({ limit: '1000', 'lifecycle[]': 'active' });
+                if (after) query.set('after_id', after);
+                const res = await this.request(`/v1/models?${query}`, {
+                    headers: this.headers(key, apiVersion, false), signal,
+                });
+                let body;
+                try {
+                    body = await res.json();
+                } catch (err) {
+                    if (isAbort(err)) throw err;
+                    throw new ChatError('api', 'The model list could not be read.');
+                }
+                for (const m of (Array.isArray(body.data) ? body.data : [])) {
+                    if (typeof m.id !== 'string') continue;
+                    if (m.lifecycle && m.lifecycle !== 'active') continue;
+                    models.push(this.model(m));
+                }
+                if (!body.has_more || !body.last_id) break;
+                after = body.last_id;
+            }
+            return models;
+        },
+
+        model(m) {
+            const effort = (m.capabilities && m.capabilities.effort) || {};
+            return {
+                id: m.id,
+                name: m.display_name || m.id,
+                line: m.line || null,
+                maxTokens: m.max_tokens > 0 ? m.max_tokens : null,
+                efforts: effort.supported
+                    ? Object.keys(effort).filter((k) => effort[k] && effort[k].supported === true)
+                    : [],
+            };
+        },
+
+        /* `thinking` and the sampling parameters are never sent: which values
+         * a model accepts varies, and leaving them out is valid on all. */
+        requestBody({ model, maxTokens, effort, system, messages, tools, noMoreTools }) {
+            const body = {
+                model,
+                max_tokens: maxTokens,
+                stream: true,
+                messages,
+                /* automatic caching: the API puts a breakpoint on the last
+                 * block and moves it along, so each tool round reads the turn
+                 * so far from cache and no sent message is ever edited */
+                cache_control: { type: 'ephemeral' },
+            };
+            if (system) {
+                /* tools render before system, so this caches both */
+                body.system = [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }];
+            }
+            if (tools.length) {
+                body.tools = tools.map((t) => ({
+                    name: t.name, description: t.description, input_schema: t.input_schema,
+                }));
+                if (noMoreTools) body.tool_choice = { type: 'none' };
+            }
+            if (effort) body.output_config = { effort };
+            return body;
+        },
+
+        async* streamReply(options) {
+            const res = await this.request('/v1/messages', {
+                method: 'POST',
+                headers: this.headers(options.key, options.apiVersion, true),
+                body: JSON.stringify(this.requestBody(options)),
+                signal: options.signal,
+            });
+            yield* this.readStream(res);
+        },
+
+        async* readStream(res) {
+            const blocks = [];
+            const partialJson = [];
+            const usage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+            let stop = null;
+
+            /* message_delta repeats some counts as cumulative totals, and may
+             * leave others out or null */
+            const count = (u) => {
+                if (!u) return;
+                if (u.input_tokens >= 0 && u.input_tokens !== null) usage.input = u.input_tokens;
+                if (u.cache_read_input_tokens > 0) usage.cacheRead = u.cache_read_input_tokens;
+                if (u.cache_creation_input_tokens > 0) usage.cacheWrite = u.cache_creation_input_tokens;
+                if (u.output_tokens > 0) usage.output = u.output_tokens;
+            };
+
+            try {
+                for await (const data of sseData(res.body)) {
+                    let ev;
+                    try {
+                        ev = JSON.parse(data);
+                    } catch {
+                        continue;
+                    }
+                    if (ev.type === 'message_start') {
+                        count(ev.message && ev.message.usage);
+                        yield { type: 'usage', usage: { ...usage } };
+                    } else if (ev.type === 'content_block_start') {
+                        const block = { ...ev.content_block };
+                        blocks[ev.index] = block;
+                        partialJson[ev.index] = '';
+                        if (block.type === 'text' && block.text) yield { type: 'text', text: block.text };
+                    } else if (ev.type === 'content_block_delta') {
+                        const block = blocks[ev.index];
+                        const d = ev.delta || {};
+                        if (!block) continue;
+                        if (d.type === 'text_delta') {
+                            block.text = (block.text || '') + d.text;
+                            yield { type: 'text', text: d.text };
+                        } else if (d.type === 'input_json_delta') {
+                            partialJson[ev.index] += d.partial_json;
+                        } else if (d.type === 'thinking_delta') {
+                            block.thinking = (block.thinking || '') + d.thinking;
+                        } else if (d.type === 'signature_delta') {
+                            block.signature = (block.signature || '') + d.signature;
+                        }
+                    } else if (ev.type === 'content_block_stop') {
+                        const block = blocks[ev.index];
+                        if (block && block.type === 'tool_use') {
+                            let input = null;
+                            try {
+                                input = partialJson[ev.index] ? JSON.parse(partialJson[ev.index])
+                                    : (block.input || {});
+                            } catch {
+                                /* unreadable: the widget answers with an error result */
+                            }
+                            block.input = input || {};
+                            yield { type: 'toolCall', call: { id: block.id, name: block.name, input } };
+                        }
+                    } else if (ev.type === 'message_delta') {
+                        count(ev.usage);
+                        if (ev.delta && ev.delta.stop_reason) stop = ev.delta.stop_reason;
+                    } else if (ev.type === 'error') {
+                        throw this.translateError(null, ev, null);
+                    }
+                    /* ping, message_stop and anything new: nothing to do */
+                }
+            } catch (err) {
+                if (isAbort(err) || err instanceof ChatError) throw err;
+                throw new ChatError('network', 'The connection dropped before the reply finished. Try again.');
+            }
+            if (!stop) {
+                throw new ChatError('network', 'The connection dropped before the reply finished. Try again.');
+            }
+
+            yield { type: 'usage', usage: { ...usage } };
+            const reasons = {
+                end_turn: 'end', stop_sequence: 'end', tool_use: 'tools', max_tokens: 'length',
+                model_context_window_exceeded: 'context', refusal: 'refusal',
+            };
+            yield { type: 'stop', reason: reasons[stop] || 'other', reply: blocks.filter(Boolean) };
+        },
+
+        userMessage: (text) => ({ role: 'user', content: [{ type: 'text', text }] }),
+
+        assistantText: (text) => ({ role: 'assistant', content: [{ type: 'text', text }] }),
+
+        /* Blocks go back as they came, thinking included: within a turn the
+         * API requires it. Only an empty text block has to go, which it would
+         * reject. */
+        assistantMessage(reply, { dropCalls = false } = {}) {
+            return {
+                role: 'assistant',
+                content: reply.filter((b) => !(b.type === 'text' && !b.text)
+                    && !(dropCalls && b.type === 'tool_use')),
+            };
+        },
+
+        toolResults: (results) => ({
+            role: 'user',
+            content: results.map((r) => ({
+                type: 'tool_result',
+                tool_use_id: r.id,
+                content: r.content,
+                ...(r.isError ? { is_error: true } : {}),
+            })),
+        }),
+
+        /* Thinking blocks are tied to the exact conversation before them, and
+         * history gets trimmed, so a completed turn keeps none of them. */
+        finalizeTurn: (messages) => messages
+            .map((m) => (m.role === 'assistant' ? {
+                ...m,
+                content: m.content.filter((b) => b.type !== 'thinking' && b.type !== 'redacted_thinking'),
+            } : m))
+            .filter((m) => m.content.length > 0),
+    };
+
+    const provider = anthropicProvider;
+
+    /* ---------- config ---------- */
+
+    const given = window.ClaudeChatConfig || {};
+    const positive = (v, fallback) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback);
+
+    const cfg = {
+        title: given.title || 'Chat',
+        greeting: given.greeting || '',
+        systemPrompt: given.systemPrompt || 'You are a helpful assistant on this website.',
+        contextUrl: given.contextUrl || '',
+        timeZone: given.timeZone || undefined,
+        preferredLine: given.preferredLine === undefined ? 'haiku' : given.preferredLine,
+        allowedLines: given.allowedLines === undefined ? ['haiku', 'sonnet', 'opus'] : given.allowedLines,
+        maxTokens: positive(given.maxTokens, 4096),
+        effort: given.effort === undefined ? 'low' : given.effort,
+        maxHistory: positive(given.maxHistory, 20),
+        tools: Array.isArray(given.tools) ? given.tools : [],
+        maxToolRounds: positive(given.maxToolRounds, 4),
+        maxToolCalls: positive(given.maxToolCalls, 6),       // per round
+        maxToolChars: positive(given.maxToolChars, 20000),   // per result
+        keyNotes: Array.isArray(given.keyNotes) ? given.keyNotes : [],
+        position: given.position === 'bottom-left' ? 'bottom-left' : 'bottom-right',
+        accent: given.accent || '',
+        apiVersion: given.apiVersion || '',
+    };
+
+    /* Turns whose lookups are sent again word for word. Older ones shrink to
+     * the question and the answer. */
+    const RAW_TURNS = 2;
+
+    /* ---------- storage ----------
+     *
+     * The key sits in sessionStorage unless the visitor asked to be
+     * remembered, and then for 30 days. Any access can throw (private
+     * windows, blocked site data), and the widget works without it.
+     */
+
+    const KEY = 'claude-chat:key';
+    const MODELS = 'claude-chat:models';
+    const CHOICE = 'claude-chat:model';
+    const KEY_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+
+    function read(area, name) {
+        try {
+            return window[area].getItem(name);
+        } catch {
+            return null;
+        }
+    }
+
+    function write(area, name, value) {
+        try {
+            window[area].setItem(name, value);
+        } catch {
+            /* not stored: it lasts as long as the page does */
+        }
+    }
+
+    function remove(area, name) {
+        try {
+            window[area].removeItem(name);
+        } catch {
+            /* nothing to remove */
+        }
+    }
+
+    function parse(text) {
+        try {
+            return JSON.parse(text);
+        } catch {
+            return null;
+        }
+    }
+
+    function storedKey() {
+        const session = read('sessionStorage', KEY);
+        if (session) return session;
+        const saved = parse(read('localStorage', KEY));
+        if (!saved) return null;
+        const age = Date.now() - saved.savedAt;
+        if (typeof saved.key === 'string' && saved.key && age >= 0 && age < KEY_LIFETIME_MS) return saved.key;
+        remove('localStorage', KEY);
+        return null;
+    }
+
+    function storeKey(key, rememberIt) {
+        dropKey();
+        if (rememberIt) write('localStorage', KEY, JSON.stringify({ key, savedAt: Date.now() }));
+        else write('sessionStorage', KEY, key);
+    }
+
+    function dropKey() {
+        remove('sessionStorage', KEY);
+        remove('localStorage', KEY);
+    }
+
+    function storedModels() {
+        const list = parse(read('sessionStorage', MODELS));
+        return Array.isArray(list) && list.length
+            && list.every((m) => m && typeof m.id === 'string' && Array.isArray(m.efforts)) ? list : null;
+    }
+
+    /* ---------- DOM ---------- */
+
+    function h(tag, attrs, ...children) {
+        const node = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs || {})) {
+            if (v === null || v === undefined || v === false) continue;
+            if (k === 'text') node.textContent = v;
+            else if (k === 'class') node.className = v;
+            else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+            else node.setAttribute(k, v === true ? '' : String(v));
+        }
+        node.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+        return node;
+    }
+
+    /* The colours are the page's own custom properties, which inherit through
+     * the shadow boundary, so the widget follows the site's theme. */
+    const CSS = `
+:host {
+    all: initial;
+    --cc-accent: var(--prompt, #7ee787);
+    --cc-bg: var(--bg, #0d1117);
+    --cc-fg: var(--fg, #c9d1d9);
+    --cc-muted: var(--muted, #8b949e);
+    --cc-link: var(--link, #79c0ff);
+    --cc-rule: var(--rule, #21262d);
+    --cc-raised: var(--hover, #161b22);
+    --cc-err: var(--err, #ff7b72);
+    --cc-focus: var(--focus, #f0883e);
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+.launcher, .panel {
+    position: fixed;
+    z-index: 1000;
+    font: 15px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    color: var(--cc-fg);
+    background: var(--cc-bg);
+    border: 1px solid var(--cc-rule);
+}
+.launcher {
+    bottom: 1rem;
+    padding: .5rem .9rem;
+    color: var(--cc-accent);
+    border-color: var(--cc-accent);
+    cursor: pointer;
+}
+.launcher:hover { background: var(--cc-raised); }
+.right { right: 1rem; }
+.left { left: 1rem; }
+.panel {
+    bottom: 1rem;
+    display: flex;
+    flex-direction: column;
+    width: 27rem;
+    max-width: calc(100vw - 2rem);
+    height: 40rem;
+    max-height: calc(100vh - 2rem);
+    max-height: calc(100dvh - 2rem);
+    box-shadow: 0 .5rem 2rem rgb(0 0 0 / 35%);
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--cc-focus); outline-offset: 1px; }
+a { color: var(--cc-link); }
+header {
+    display: flex;
+    align-items: baseline;
+    gap: 1rem;
+    padding: .6rem .9rem;
+    border-bottom: 1px solid var(--cc-rule);
+}
+h2 { flex: 1; margin: 0; font: inherit; font-weight: 700; color: var(--cc-accent); }
+.plain {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--cc-link);
+    cursor: pointer;
+}
+.plain:hover { text-decoration: underline; }
+.plain:disabled, .go:disabled { color: var(--cc-muted); cursor: default; text-decoration: none; }
+.view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.key { padding: .9rem; overflow-y: auto; gap: .8rem; }
+.key p, .key ul { margin: 0; }
+.key ul { padding-left: 1.2rem; }
+.key li { margin-bottom: .35rem; }
+.field { display: flex; flex-direction: column; gap: .25rem; }
+.check { display: flex; gap: .5rem; align-items: baseline; }
+.muted { color: var(--cc-muted); }
+.error { color: var(--cc-err); }
+input[type="password"], input[type="text"], select, textarea {
+    width: 100%;
+    min-width: 0;
+    padding: .35rem .5rem;
+    border: 1px solid var(--cc-rule);
+    background: var(--cc-bg);
+}
+.go {
+    padding: .35rem .9rem;
+    border: 1px solid var(--cc-accent);
+    background: none;
+    color: var(--cc-accent);
+    cursor: pointer;
+}
+.go:disabled { border-color: var(--cc-rule); }
+.bar {
+    display: flex;
+    align-items: center;
+    gap: .8rem;
+    padding: .5rem .9rem;
+    border-bottom: 1px solid var(--cc-rule);
+}
+.bar > div { flex: 1; min-width: 0; }
+.bar .plain { white-space: nowrap; }
+.log { flex: 1; min-height: 0; overflow-y: auto; padding: .9rem; }
+.log > * { margin: 0 0 .8rem; overflow-wrap: anywhere; }
+.msg { white-space: pre-wrap; padding: .5rem .7rem; border: 1px solid var(--cc-rule); }
+.msg.user { margin-left: 2rem; background: var(--cc-raised); }
+.msg.assistant { border-left: 2px solid var(--cc-accent); }
+.msg.failed { opacity: .55; }
+.lookup { font-size: .87em; color: var(--cc-muted); }
+.note { font-size: .93em; color: var(--cc-muted); }
+.note.error { color: var(--cc-err); }
+.compose { display: flex; gap: .6rem; align-items: flex-end; padding: .6rem .9rem; border-top: 1px solid var(--cc-rule); }
+textarea { resize: none; height: 4.2rem; }
+footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
+@media (max-width: 30rem), (max-height: 26rem) {
+    .panel { inset: 0; width: auto; max-width: none; height: auto; max-height: none; border: 0; }
+    .launcher, .panel { font-size: 16px; }
+}
+@media print { .launcher, .panel { display: none; } }
+`;
+
+    const host = document.createElement('div');
+    host.id = 'claude-chat';
+    const root = host.attachShadow({ mode: 'open' });
+    try {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(CSS);
+        root.adoptedStyleSheets = [sheet];
+    } catch {
+        root.append(h('style', { text: CSS }));
+    }
+    if (cfg.accent) host.style.setProperty('--cc-accent', cfg.accent);
+
+    const side = cfg.position === 'bottom-left' ? 'left' : 'right';
+
+    const launcher = h('button', {
+        type: 'button', class: `launcher ${side}`, 'aria-expanded': 'false', text: cfg.title,
+        onclick: () => openPanel(),
+    });
+
+    const forgetButton = h('button', {
+        type: 'button', class: 'plain', text: 'Forget key', hidden: true, onclick: () => forgetKey(),
+    });
+    const closeButton = h('button', {
+        type: 'button', class: 'plain', 'aria-label': 'Close chat', text: 'Close', onclick: () => closePanel(),
+    });
+
+    /* the key screen */
+    const keyError = h('p', { class: 'error', role: 'alert', hidden: true });
+    const keyInput = h('input', {
+        type: 'password', id: 'cc-key', autocomplete: 'off', spellcheck: 'false',
+        placeholder: provider.keyHint,
+        onkeydown: (ev) => {
+            if (ev.key === 'Enter' && !ev.isComposing) submitKey();
+        },
+    });
+    const rememberBox = h('input', { type: 'checkbox', id: 'cc-remember' });
+    const startButton = h('button', { type: 'button', class: 'go', text: 'Start', onclick: () => submitKey() });
+    const keyView = h('div', { class: 'view key', hidden: true },
+        h('p', { text: `Chat with ${provider.assistantLabel} using your own ${provider.label} API key. You pay `
+            + `${provider.label} for what you use.` }),
+        h('ul', {},
+            h('li', { text: `The key is yours. Messages go from your browser straight to ${provider.label}; `
+                + 'this site never sees the key or the conversation.' }),
+            h('li', {}, 'You get a key from the ',
+                h('a', { href: provider.keyUrl, target: '_blank', rel: 'noopener noreferrer',
+                    text: `${provider.assistantLabel} Console` }),
+                `. A ${provider.assistantLabel}.ai subscription does not come with one.`),
+            h('li', { text: 'Use a separate Console workspace with a low spend limit, and create the key '
+                + 'in that workspace rather than for the whole organization.' }),
+            cfg.keyNotes.map((text) => h('li', { text }))),
+        h('div', { class: 'field' }, h('label', { for: 'cc-key', text: 'API key' }), keyInput),
+        h('div', { class: 'check' }, rememberBox,
+            h('label', { for: 'cc-remember' }, 'Remember on this device ',
+                h('span', { class: 'muted', text: '(for 30 days; otherwise until this tab closes)' }))),
+        keyError,
+        h('div', {}, startButton));
+
+    const loadingView = h('div', { class: 'view key', hidden: true },
+        h('p', { class: 'muted', role: 'status', text: 'Loading models…' }));
+
+    /* the chat */
+    const modelSelect = h('select', {
+        'aria-label': 'Model', onchange: () => write('localStorage', CHOICE, modelSelect.value),
+    });
+    const modelInput = h('input', {
+        type: 'text', 'aria-label': 'Model ID', placeholder: 'model ID', spellcheck: 'false',
+        autocomplete: 'off', hidden: true,
+        onchange: () => write('localStorage', CHOICE, modelInput.value.trim()),
+    });
+    const refreshButton = h('button', {
+        type: 'button', class: 'plain', text: 'Refresh', 'aria-label': 'Refresh models',
+        onclick: () => refreshModels(),
+    });
+    const clearButton = h('button', { type: 'button', class: 'plain', text: 'Clear chat', onclick: () => clearChat() });
+    const log = h('div', { class: 'log', role: 'log', 'aria-live': 'polite', tabindex: '0' });
+    const input = h('textarea', {
+        'aria-label': 'Message', placeholder: 'Ask a question',
+        onkeydown: (ev) => {
+            /* Enter also confirms an IME composition, which is not a send */
+            if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+                ev.preventDefault();
+                if (!busy) send();
+            }
+        },
+    });
+    const sendButton = h('button', {
+        type: 'button', class: 'go', text: 'Send', onclick: () => (busy ? stop() : send()),
+    });
+    const footer = h('footer', { 'aria-label': 'Token usage' });
+    const chatView = h('div', { class: 'view', hidden: true },
+        h('div', { class: 'bar' }, h('div', {}, modelSelect, modelInput), refreshButton, clearButton),
+        log,
+        h('div', { class: 'compose' }, input, sendButton),
+        footer);
+
+    const panel = h('section', {
+        class: `panel ${side}`, role: 'dialog', 'aria-label': cfg.title, hidden: true,
+        onkeydown: (ev) => {
+            if (ev.key === 'Escape' && !ev.isComposing) closePanel();
+        },
+    },
+    h('header', {}, h('h2', { text: cfg.title }), forgetButton, closeButton),
+    keyView, loadingView, chatView);
+
+    root.append(launcher, panel);
+
+    /* ---------- state ---------- */
+
+    let key = null;
+    let models = [];            // the allowed ones, in API order
+    let manual = false;         // no list: the model ID is typed
+    let turns = [];             // completed: {question, answer, messages}
+    let system = null;          // frozen while a conversation lasts
+    let context = null;         // the context file, as a promise
+    let busy = null;            // the AbortController of the turn in flight
+    let loading = 0;            // only the latest model-list load may land
+    const spent = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+
+    /* ---------- panel ---------- */
+
+    function show(view) {
+        for (const v of [keyView, loadingView, chatView]) v.hidden = v !== view;
+        forgetButton.hidden = view === keyView;
+        if (panel.hidden) return;
+        if (view === keyView) keyInput.focus();
+        else if (view === chatView) input.focus();
+    }
+
+    function openPanel() {
+        panel.hidden = false;
+        launcher.hidden = true;
+        launcher.setAttribute('aria-expanded', 'true');
+        if (key) {
+            show(chatView.hidden ? loadingView : chatView);
+            return;
+        }
+        const saved = storedKey();
+        if (saved) enter(saved);
+        else showKeyScreen('');
+    }
+
+    function closePanel() {
+        panel.hidden = true;
+        launcher.hidden = false;
+        launcher.setAttribute('aria-expanded', 'false');
+        launcher.focus();
+    }
+
+    /* ---------- the key ---------- */
+
+    function showKeyScreen(error) {
+        keyError.textContent = error;
+        keyError.hidden = !error;
+        startButton.disabled = false;
+        show(keyView);
+    }
+
+    async function submitKey() {
+        const typed = keyInput.value.trim();
+        if (startButton.disabled) return;
+        if (!/^[\x21-\x7e]+$/.test(typed)) {
+            showKeyScreen(typed ? 'That does not look like an API key.' : 'Enter your API key first.');
+            return;
+        }
+        startButton.disabled = true;
+        remove('sessionStorage', MODELS);
+        /* stored only once the provider has not refused it */
+        await enter(typed, () => {
+            storeKey(typed, rememberBox.checked);
+            keyInput.value = '';
+        });
+    }
+
+    function leave(error) {
+        if (busy) busy.abort();
+        loading += 1;
+        key = null;
+        models = [];
+        dropKey();
+        remove('sessionStorage', MODELS);
+        showKeyScreen(error);
+    }
+
+    function forgetKey() {
+        leave('');
+        keyInput.value = '';
+        clearChat();
+    }
+
+    /* ---------- models ---------- */
+
+    async function enter(candidate, onAccepted) {
+        const mine = (loading += 1);
+        key = candidate;
+        const cached = storedModels();
+        if (cached) {
+            useModels(cached);
+            enterChat();
+            return;
+        }
+        show(loadingView);
+        try {
+            const list = await provider.listModels({ key: candidate, apiVersion: cfg.apiVersion });
+            if (mine !== loading) return;
+            if (onAccepted) onAccepted();
+            write('sessionStorage', MODELS, JSON.stringify(list));
+            useModels(list);
+            enterChat();
+        } catch (err) {
+            if (mine !== loading) return;
+            if (err.kind === 'invalid_key') {
+                leave(err.message);
+            } else if (err.kind === 'browser_blocked') {
+                key = null;         // nothing wrong with it: leave any stored copy
+                showKeyScreen(err.message);
+            } else {
+                if (onAccepted) onAccepted();
+                useManual();
+                enterChat();
+                addNote(`${readable(err)} The model list could not be loaded: type a model ID above, `
+                    + 'or refresh to try again.', true);
+            }
+        }
+    }
+
+    function enterChat() {
+        show(chatView);
+        if (!log.childElementCount && cfg.greeting) addBubble('assistant', cfg.greeting);
+    }
+
+    function useModels(list) {
+        models = cfg.allowedLines === null ? list : list.filter((m) => cfg.allowedLines.includes(m.line));
+        if (!models.length) {
+            useManual();
+            addNote('This key has no model this site lists. Type a model ID above.', true);
+            return;
+        }
+        manual = false;
+        modelSelect.replaceChildren(...models.map((m) => h('option', { value: m.id, text: m.name })));
+        const chosen = read('localStorage', CHOICE);
+        const fallback = models.find((m) => m.line === cfg.preferredLine) || models[0];
+        modelSelect.value = (models.find((m) => m.id === chosen) || fallback).id;
+        modelSelect.hidden = false;
+        modelInput.hidden = true;
+    }
+
+    function useManual() {
+        manual = true;
+        models = [];
+        modelSelect.hidden = true;
+        modelInput.hidden = false;
+        modelInput.value = read('localStorage', CHOICE) || '';
+    }
+
+    async function refreshModels() {
+        const mine = (loading += 1);
+        remove('sessionStorage', MODELS);
+        refreshButton.disabled = true;
+        try {
+            const list = await provider.listModels({ key, apiVersion: cfg.apiVersion });
+            if (mine !== loading) return;
+            write('sessionStorage', MODELS, JSON.stringify(list));
+            useModels(list);
+        } catch (err) {
+            if (mine !== loading) return;
+            if (err.kind === 'invalid_key') leave(err.message);
+            else addNote(`${readable(err)} The model list could not be refreshed.`, true);
+        } finally {
+            refreshButton.disabled = false;
+        }
+    }
+
+    /* ---------- the log ---------- */
+
+    const nearEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+
+    function append(node) {
+        const follow = nearEnd();
+        log.append(node);
+        if (follow) log.scrollTop = log.scrollHeight;
+        return node;
+    }
+
+    const addBubble = (role, text) => append(h('div', { class: `msg ${role}`, text }));
+
+    const addNote = (text, isError) => append(
+        h('p', { class: isError ? 'note error' : 'note', role: isError ? 'alert' : null, text }));
+
+    /* a lookup line, linked to the page showing the same data */
+    function addLookup(label, href) {
+        const line = h('p', { class: 'lookup', text: label });
+        if (typeof href === 'string' && /^\/(?!\/)/.test(href)) {
+            line.append(' ', h('a', { href, target: '_blank', rel: 'noopener', text: 'see the page' }));
+        }
+        append(line);
+    }
+
+    function showUsage(turn) {
+        const n = (v) => v.toLocaleString('en');
+        const line = (u) => {
+            const all = u.input + u.cacheRead + u.cacheWrite;
+            const cached = u.cacheRead || u.cacheWrite
+                ? ` (${n(u.cacheRead)} from cache, ${n(u.cacheWrite)} written to it)` : '';
+            return `${n(all)} in${cached}, ${n(u.output)} out`;
+        };
+        footer.textContent = `Tokens, last question: ${line(turn)}. This chat: ${line(spent)}.`;
+    }
+
+    function clearChat() {
+        if (busy) {
+            busy.abort();
+            setBusy(null);      // detached: it may not touch the new chat
+        }
+        turns = [];
+        system = null;
+        for (const k of Object.keys(spent)) spent[k] = 0;
+        footer.textContent = '';
+        log.replaceChildren();
+        if (key && cfg.greeting) addBubble('assistant', cfg.greeting);
+    }
+
+    /* ---------- what gets sent ---------- */
+
+    function loadContext() {
+        if (!cfg.contextUrl) return Promise.resolve('');
+        if (!context) {
+            context = fetch(cfg.contextUrl).then((res) => {
+                if (!res.ok) throw new Error(`${res.status} — ${cfg.contextUrl}`);
+                return res.text();
+            });
+            context.catch(() => {
+                context = null;     // a later conversation may try again
+            });
+        }
+        return context;
+    }
+
+    /* Built once per conversation. A date rather than a time, and frozen:
+     * a prompt that changes mid-conversation is never read from cache. */
+    async function buildSystem() {
+        let site = '';
+        try {
+            site = await loadContext();
+        } catch (err) {
+            console.warn('claude-chat: the context file did not load', err);
+            addNote('The notes about this site did not load, so answers about it may be less reliable.', false);
+        }
+        const today = new Intl.DateTimeFormat('sv-SE', { timeZone: cfg.timeZone }).format(new Date());
+        return [
+            cfg.systemPrompt,
+            site && `<site_content>\n${site.trim()}\n</site_content>`,
+            `Today's date is ${today}.`,
+        ].filter(Boolean).join('\n\n');
+    }
+
+    /* The latest completed turns that fit in maxHistory messages with the new
+     * question. Whole turns only: the first message stays the visitor's, and
+     * a lookup is never parted from its result. */
+    function historyWindow() {
+        const out = [];
+        let room = cfg.maxHistory - 1;
+        for (let i = turns.length - 1; i >= 0; i -= 1) {
+            const turn = turns[i];
+            const short = [provider.userMessage(turn.question), provider.assistantText(turn.answer)];
+            const recent = turns.length - i <= RAW_TURNS;
+            const messages = recent && turn.messages.length <= room ? turn.messages : short;
+            if (messages.length > room) break;
+            out.unshift(...messages);
+            room -= messages.length;
+        }
+        return out;
+    }
+
+    const readable = (err) => (err instanceof ChatError ? err.message : 'Something went wrong.');
+
+    /* ---------- lookups ---------- */
+
+    async function runTool(call, signal, allowed) {
+        const fail = (text) => ({ id: call.id, content: text, isError: true });
+        const tool = cfg.tools.find((t) => t.name === call.name);
+        if (!tool) return fail(`There is no tool called ${call.name}.`);
+        if (!allowed) return fail('Too many lookups at once. Ask for fewer.');
+        if (!call.input || typeof call.input !== 'object' || Array.isArray(call.input)) {
+            return fail('The input was not a readable JSON object.');
+        }
+        try {
+            const result = await tool.run(call.input, { signal });
+            signal.throwIfAborted();
+            const content = typeof result.content === 'string' ? result.content : JSON.stringify(result.content);
+            if (content.length > cfg.maxToolChars) {
+                return fail('The result is too large. Narrow the request.');
+            }
+            addLookup(result.label || `Looked up ${call.name}`, result.href);
+            return { id: call.id, content, isError: false };
+        } catch (err) {
+            if (isAbort(err) || signal.aborted) throw err;
+            addLookup(`A lookup failed (${call.name}).`);
+            return fail(String((err && err.message) || err).slice(0, 500));
+        }
+    }
+
+    /* ---------- a turn ---------- */
+
+    function setBusy(controller) {
+        busy = controller;
+        sendButton.textContent = busy ? 'Stop' : 'Send';
+        for (const control of [modelSelect, modelInput, refreshButton]) control.disabled = Boolean(busy);
+        log.setAttribute('aria-busy', String(Boolean(busy)));
+    }
+
+    function stop() {
+        if (busy) busy.abort();
+    }
+
+    async function send() {
+        const question = input.value.trim();
+        const model = manual ? modelInput.value.trim() : modelSelect.value;
+        if (!question || busy || !key) return;
+        if (!model) {
+            addNote('Type a model ID first.', true);
+            return;
+        }
+        const controller = new AbortController();
+        setBusy(controller);
+        input.value = '';
+        await runTurn(question, model, controller);
+    }
+
+    async function runTurn(question, model, controller) {
+        const { signal } = controller;
+        const known = models.find((m) => m.id === model);
+        const used = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+        const shown = [addBubble('user', question)];
+        const answer = [];          // the text of each reply in this turn
+        let waiting = null;
+        let bubble = null;
+
+        const wait = () => {
+            waiting = append(h('p', { class: 'note', role: 'status', text: 'Thinking…' }));
+        };
+        const arrived = () => {
+            if (waiting) waiting.remove();
+            waiting = null;
+        };
+        const answerText = () => answer.filter((t) => t.trim()).join('\n\n');
+        /* a cleared chat has already removed these nodes and reset the rest */
+        const current = () => busy === controller;
+
+        /* Nothing from this turn may stay in history. */
+        const drop = (message, isError) => {
+            for (const node of shown) node.classList.add('failed');
+            addNote(message, isError);
+            if (!input.value) input.value = question;
+        };
+
+        try {
+            wait();
+            if (system === null) system = await buildSystem();
+            signal.throwIfAborted();
+
+            const prior = historyWindow();      // fixed for the whole turn
+            const turn = [provider.userMessage(question)];
+            let outcome;
+            let reply;
+
+            for (let round = 0; ; round += 1) {
+                const calls = [];
+                const noMoreTools = round >= cfg.maxToolRounds;
+                let counted = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+                bubble = null;
+                answer.push('');
+                const stream = provider.streamReply({
+                    key,
+                    apiVersion: cfg.apiVersion,
+                    model,
+                    maxTokens: known && known.maxTokens ? Math.min(cfg.maxTokens, known.maxTokens) : cfg.maxTokens,
+                    effort: known && known.efforts.includes(cfg.effort) ? cfg.effort : null,
+                    system,
+                    messages: [...prior, ...turn],
+                    tools: cfg.tools,
+                    noMoreTools,
+                    signal,
+                });
+                for await (const ev of stream) {
+                    if (ev.type === 'text') {
+                        arrived();
+                        if (!bubble) {
+                            bubble = addBubble('assistant', '');
+                            shown.push(bubble);
+                        }
+                        const follow = nearEnd();
+                        answer[answer.length - 1] += ev.text;
+                        bubble.textContent = answer[answer.length - 1];
+                        if (follow) log.scrollTop = log.scrollHeight;
+                    } else if (ev.type === 'toolCall') {
+                        calls.push(ev.call);
+                    } else if (ev.type === 'usage') {
+                        for (const k of Object.keys(used)) {
+                            used[k] += ev.usage[k] - counted[k];
+                            spent[k] += ev.usage[k] - counted[k];
+                        }
+                        counted = ev.usage;
+                        showUsage(used);
+                    } else if (ev.type === 'stop') {
+                        outcome = ev.reason;
+                        reply = ev.reply;
+                    }
+                }
+                if (outcome !== 'tools' || !calls.length || noMoreTools) break;
+
+                turn.push(provider.assistantMessage(reply));
+                if (!waiting) wait();
+                const results = await Promise.all(
+                    calls.map((call, i) => runTool(call, signal, i < cfg.maxToolCalls)));
+                signal.throwIfAborted();
+                turn.push(provider.toolResults(results));
+                if (waiting) log.append(waiting);       // below the lookup lines
+            }
+
+            arrived();
+            if (outcome === 'refusal') {
+                drop(`${provider.assistantLabel} declined to answer this.`, false);
+            } else if (!answerText()) {
+                drop(outcome === 'length'
+                    ? 'The reply hit its length limit before any answer. Try a narrower question.'
+                    : `${provider.assistantLabel} sent an empty reply. Try again.`, true);
+            } else {
+                /* a last reply with no text of its own adds nothing to keep */
+                const last = provider.finalizeTurn([provider.assistantMessage(reply, { dropCalls: true })]);
+                const messages = last.length ? provider.finalizeTurn(turn).concat(last)
+                    : [provider.userMessage(question), provider.assistantText(answerText())];
+                turns.push({ question, answer: answerText(), messages });
+                if (outcome === 'length') addNote('The reply was cut off at its length limit.', false);
+                if (outcome === 'context') addNote('The reply was cut off: the conversation is too long for this model. Clear the chat to go on.', false);
+            }
+        } catch (err) {
+            arrived();
+            if (!current()) return;
+            if (isAbort(err) || signal.aborted) {
+                const text = answerText();
+                if (text) {
+                    turns.push({
+                        question, answer: text,
+                        messages: [provider.userMessage(question), provider.assistantText(text)],
+                    });
+                    addNote('Stopped.', false);
+                } else if (key) {
+                    drop('Stopped.', false);
+                }
+                return;
+            }
+            if (!(err instanceof ChatError)) console.error('claude-chat:', err);
+            drop(readable(err), true);
+            if (err.kind === 'invalid_key') {
+                setBusy(null);
+                leave(err.message);
+            } else if (err.kind === 'model_unavailable' && !manual) {
+                refreshModels();
+            }
+        } finally {
+            if (current()) setBusy(null);
+        }
+    }
+
+    document.body.append(host);
+}());

@@ -105,6 +105,28 @@ distinct buyers and sellers, and cannot follow anyone across companies), and a
 coarse role group (VD, CFO, Styrelse…) mapped from FI's free-text position by
 `data/seed/position_group.csv`.
 
+## The chat widget
+
+Every page but the 404 has a chat where visitors ask Claude about the data with
+**their own** Anthropic API key. Requests go from the browser straight to
+`api.anthropic.com`; there is no backend, and nothing is paid for or logged
+here. The key stays in `sessionStorage`, or in `localStorage` for 30 days if the
+visitor asks.
+
+- `frontend/js/claude-chat.js` is the widget, generic and dependency-free. All
+  of the vendor's API sits in one provider object. No model IDs: the list comes
+  from the API.
+- `frontend/js/chat-config.js` holds this site's settings and system prompt.
+- `frontend/js/chat-tools.js` holds the lookups Claude may make. They read the
+  JSON above, in the visitor's browser, and **strip people's names** before a
+  row leaves it. Totals are added up there, not by the model.
+- `frontend/chat-context.md` is the site description and data dictionary sent
+  with each conversation. Update it when the rules or the JSON change.
+
+Each page carries a Content-Security-Policy `<meta>` tag that allows scripts
+from this origin and connections to this origin and the API only, so an inline
+script or a third-party one will not run.
+
 ## Running it locally
 
 Requires Python 3.14 and [`uv`](https://docs.astral.sh/uv/).
@@ -265,6 +287,7 @@ src/insynshandel/
 frontend/             static HTML/CSS/JS site
 data/seed/            committed reference CSVs
 tests/                pytest suite (offline, uses fixtures)
+browser_tests/        Playwright tests of the chat widget (local only, API mocked)
 ```
 
 ## Development
@@ -272,7 +295,12 @@ tests/                pytest suite (offline, uses fixtures)
 ```bash
 uv run ruff check .
 uv run pytest
+uv run --group browser pytest browser_tests   # the chat widget; CI does not run these
 ```
+
+The browser tests use a Chromium already on the machine (Playwright's cache,
+`/usr/bin/chromium`, or `$CHROMIUM`); otherwise run
+`uv run --group browser playwright install chromium` first.
 
 ## Attribution
 

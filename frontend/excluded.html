@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<!-- first, so it governs everything below. The chat needs api.anthropic.com. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.anthropic.com; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="dark light">
 <title>not counted — insyn.malmgren.dev</title>
@@ -11,7 +13,11 @@
 <link rel="stylesheet" href="/css/insyn.css?v=6">
 <!-- fetched alongside the page script, not after it: every page script imports it -->
 <link rel="modulepreload" href="/js/insyn.js?v=6">
-<script type="module" src="/js/excluded.js?v=6"></script>
+<script type="module" src="/js/excluded.js?v=7"></script>
+<!-- the chat widget: config, then lookups, then the widget -->
+<script defer src="/js/chat-config.js?v=1"></script>
+<script defer src="/js/chat-tools.js?v=1"></script>
+<script defer src="/js/claude-chat.js?v=1"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -56,17 +62,18 @@ at Finansinspektionen, so the filed row can be read as FI published it.</p>
 <div class="scroller">
 <table id="suspects">
     <caption id="suspects-caption"></caption>
-    <thead><tr>
-        <th scope="col">company</th>
-        <th scope="col">date</th>
-        <th scope="col">nature</th>
-        <th scope="col" class="opt">instrument</th>
-        <th scope="col" class="num opt">volume</th>
-        <th scope="col" class="num opt">price</th>
-        <th scope="col" class="opt">ccy</th>
-        <th scope="col" class="num">value SEK</th>
-        <th scope="col" class="num opt">market cap</th>
-        <th scope="col">why</th>
+    <!-- excluded.js turns each th with a data-key into a sort button -->
+    <thead><tr id="suspects-head">
+        <th scope="col" data-key="name">company</th>
+        <th scope="col" data-key="transaction_date">date</th>
+        <th scope="col" data-key="nature">nature</th>
+        <th scope="col" data-key="instrument_type" class="opt">instrument</th>
+        <th scope="col" data-key="volume" class="num opt">volume</th>
+        <th scope="col" data-key="price" class="num opt">price</th>
+        <th scope="col" data-key="currency" class="opt">ccy</th>
+        <th scope="col" data-key="gross_value_sek" class="num">value SEK</th>
+        <th scope="col" data-key="market_cap" class="num opt">market cap</th>
+        <th scope="col" data-key="suspect">why</th>
         <th scope="col" class="opt">source</th>
     </tr></thead>
     <tbody id="suspects-body"></tbody>
