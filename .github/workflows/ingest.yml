@@ -16,6 +16,12 @@
 #   GitHub's own `schedule:` is not used: it is best-effort and dropped most
 #   of the 15-min runs.
 #
+#   Failure emails: a failed tick does not fail the run (job-level
+#   `continue-on-error`), so GitHub sends no mail — an FI outage would
+#   otherwise mail every 15 min. The nightly is the alarm: it re-runs
+#   everything a tick does, so a lasting fault still fails once a night.
+#   Full (manual / push) runs fail normally.
+#
 #   Needs Settings → Pages → Source: "GitHub Actions". The custom domain is
 #   set there too (an Actions deploy ignores a CNAME file).
 #   Optional secret: `OPENFIGI_API_KEY`.
@@ -53,13 +59,19 @@ permissions: {}                  # granted per job below
 jobs:
   ingest:
     runs-on: ubuntu-latest
+    # A failed tick shows a red job inside a green run (no email); the
+    # nightly, manual and push runs fail as usual.
+    continue-on-error: ${{ inputs.mode == 'tick' }}
     # A hung fetch would otherwise hold the `ingest` lock for 6 h and block
     # every tick behind it. Set to roughly 2× your slowest nightly.
     timeout-minutes: 60
     permissions:
       contents: write            # gh release upload/download on this repo
     outputs:
-      publish: ${{ steps.decide.outputs.publish }}
+      # True only when the Pages artifact was uploaded, i.e. every step
+      # passed. Not `needs.ingest.result`: under continue-on-error a
+      # failed job can still report success to the jobs that need it.
+      publish: ${{ steps.pages-artifact.outcome == 'success' }}
     env:
       GH_TOKEN: ${{ github.token }}
       OPENFIGI_API_KEY: ${{ secrets.OPENFIGI_API_KEY }}
@@ -168,15 +180,17 @@ jobs:
           cp -r dist/.     site/data/
 
       - uses: actions/upload-pages-artifact@v4
+        id: pages-artifact
         if: steps.decide.outputs.publish == 'true'
         with:
           path: site/
 
-  # 7. Publish. Runs only when every ingest step passed — doctor included —
-  #    and the run had something to publish (no Pages artifact otherwise).
+  # 7. Publish. Runs only when the Pages artifact was uploaded: every ingest
+  #    step passed — doctor included — and the run had something to publish.
   deploy:
     needs: ingest
     if: needs.ingest.outputs.publish == 'true'
+    continue-on-error: ${{ inputs.mode == 'tick' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
