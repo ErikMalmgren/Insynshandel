@@ -120,8 +120,17 @@ jobs:
       # 3. Incremental fetch. --days 7 by default so a short outage self-heals;
       #    --days 90 on the nightly run. Writes nothing when nothing changed,
       #    and says so in the step output `changed`.
+      #    A tick gives up fast: when FI hangs, the defaults (60 s timeout,
+      #    5 tries) take ~5.5 min to fail, and the next tick re-fetches the
+      #    same 7 days 15 min later anyway. 30 s × 2 tries ≈ 1 min worst case;
+      #    a healthy FI answers in 3–15 s. "" = the default (nightly / full).
+      #    Step-scoped on purpose: Riksbank, OpenFIGI and Yahoo read the same
+      #    settings during Build.
       - name: Ingest recent
         id: ingest
+        env:
+          INSYN_REQUEST_TIMEOUT_S: ${{ inputs.mode == 'tick' && '30' || '' }}
+          INSYN_HTTP_MAX_RETRIES: ${{ inputs.mode == 'tick' && '1' || '' }}
         run: uv run insyn ingest recent --days "$RECENT_DAYS"
 
       # Everything below is gated on this. A quiet tick's only DB writes are

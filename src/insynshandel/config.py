@@ -45,9 +45,11 @@ def now_local_iso() -> str:
 
 # ── Politeness ────────────────────────────────────────────
 REQUEST_SPACING_S = float(os.environ.get("INSYN_REQUEST_SPACING_S", "3.0"))
-REQUEST_TIMEOUT_S = float(os.environ.get("INSYN_REQUEST_TIMEOUT_S", "60"))
+# `or`, not a .get default: ingest.yml sets these to "" to mean "the default".
+REQUEST_TIMEOUT_S = float(os.environ.get("INSYN_REQUEST_TIMEOUT_S") or "60")
 MAX_REQUESTS_PER_RUN = int(os.environ.get("INSYN_MAX_REQUESTS_PER_RUN", "600"))
-HTTP_MAX_RETRIES = 4              # exponential backoff on 5xx / connection reset
+# exponential backoff on 5xx / connection reset
+HTTP_MAX_RETRIES = int(os.environ.get("INSYN_HTTP_MAX_RETRIES") or "4")
 USER_AGENT = os.environ.get(
     "INSYN_USER_AGENT",
     "Insynshandel/0.1 (+https://github.com/ErikMalmgren/Insynshandel; erik@malmgren.dev)",
