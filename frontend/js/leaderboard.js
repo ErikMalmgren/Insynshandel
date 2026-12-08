@@ -103,6 +103,9 @@ let matchedRows = 0;
 /* A query changed while an earlier fetch is still in flight must win — the
  * slow response arriving second must not repaint the table. */
 let generation = 0;
+/* The generation `entries` was added up for: while it trails, the table still
+ * shows the previous query's rows. */
+let painted = -1;
 
 /* ---------- dates ----------
  *
@@ -258,15 +261,18 @@ function aggregate(shards) {
         { ...a, buyers: a.buyers.size, sellers: a.sellers.size }));
 }
 
+/* windows is empty until facts-meta.json arrives, and the landing view
+ * that paints before it is the default 30 days */
+const deltaHidden = () => windows.has(DELTA_MAX_RANGE)
+    && state.from < windows.get(DELTA_MAX_RANGE).start;
+
 /* One board row. `co` is a facts-meta company or a board.json entry — both
  * carry lei, name, short_name, ticker, market_cap and price. */
 function entry(co, { buy, sell, tx, buyers, sellers, latest, buy_q, buy_qv, sell_q, sell_qv }) {
     const net = buy - sell;
     const avgBuy = buy_q > 0 ? buy_qv / buy_q : null;
     const avgSell = sell_q > 0 ? sell_qv / sell_q : null;
-    /* windows is empty until facts-meta.json arrives, and the landing view
-     * that paints before it is the default 30 days */
-    const tooLong = windows.has(DELTA_MAX_RANGE) && state.from < windows.get(DELTA_MAX_RANGE).start;
+    const tooLong = deltaHidden();
     return {
         lei: co.lei,
         name: co.short_name,
@@ -321,6 +327,7 @@ async function load() {
             return;
         }
         entries = aggregate(shards);
+        painted = mine;
         setStatus(statusNode, 'ready', '');
         render();
     } catch (err) {
@@ -374,21 +381,30 @@ function sortBy(col) {
 /* Missing values sort last in BOTH directions. Close to half of issuers have no
  * market cap, and flipping the direction on that column should reorder the
  * companies that have one — not bury them under hundreds of dashes. */
-function compare(a, b) {
-    const col = COLUMNS.find((c) => c.key === state.key);
-    const av = a[state.key];
-    const bv = b[state.key];
-    const an = av === null || av === undefined;
-    const bn = bv === null || bv === undefined;
-    if (an && bn) return a.name.localeCompare(b.name, 'sv');
-    if (an) return 1;
-    if (bn) return -1;
+function compareBy(key, dir) {
+    const col = COLUMNS.find((c) => c.key === key);
+    return (a, b) => {
+        const av = a[key];
+        const bv = b[key];
+        const an = av === null || av === undefined;
+        const bn = bv === null || bv === undefined;
+        if (an && bn) return a.name.localeCompare(b.name, 'sv');
+        if (an) return 1;
+        if (bn) return -1;
 
-    let r = col.kind === 'company' ? av.localeCompare(bv, 'sv') : av - bv;
-    if (state.dir === 'desc') r = -r;
-    /* The facts are unordered by company, so ties need a stable tiebreak of
-     * their own or the row order wanders between renders. */
-    return r || a.name.localeCompare(b.name, 'sv') || a.lei.localeCompare(b.lei);
+        let r = col.kind === 'company' ? av.localeCompare(bv, 'sv') : av - bv;
+        if (dir === 'desc') r = -r;
+        /* The facts are unordered by company, so ties need a stable tiebreak of
+         * their own or the row order wanders between renders. */
+        return r || a.name.localeCompare(b.name, 'sv') || a.lei.localeCompare(b.lei);
+    };
+}
+
+/* The entries a name filter leaves, in a column's order: the table's rows
+ * with the visitor's own filter and sort. */
+function listed(filter, key, dir) {
+    const needle = filter.toLocaleLowerCase('sv');
+    return entries.filter((e) => matches(e, needle)).sort(compareBy(key, dir));
 }
 
 function matches(entry, needle) {
@@ -457,8 +473,7 @@ function deltaCell(e, cls) {
 
 function render() {
     if (!entries) return;
-    const needle = state.filter.toLocaleLowerCase('sv');
-    const rows = entries.filter((e) => matches(e, needle)).sort(compare);
+    const rows = listed(state.filter, state.key, state.dir);
 
     clear(tbody);
     const frag = document.createDocumentFragment();
@@ -467,7 +482,7 @@ function render() {
     }
     tbody.append(frag);
 
-    const companies = needle
+    const companies = state.filter
         ? `${fmt.int(rows.length)} of ${fmt.int(entries.length)} companies`
         : `${fmt.int(entries.length)} companies`;
     captionNode.textContent = `${companies} · ${fmt.int(matchedRows)} transactions · `
@@ -679,6 +694,7 @@ function paintBoard(board) {
     readDisplay(new URLSearchParams(window.location.search));
     filterInput.value = state.filter;
     entries = board.entries.map((e) => entry(e, e));
+    painted = generation;
     matchedRows = board.rows;
     markSort();
     setStatus(statusNode, 'ready', '');
@@ -722,5 +738,50 @@ async function init() {
     }
     load();
 }
+
+/* ---------- for the chat ----------
+ *
+ * get_current_view in chat-tools.js reads the table through this, at the
+ * moment the model asks: the rows as the table lists them, or with another
+ * name filter or order, and the query that made them. These are the table's
+ * own numbers, so the chat cannot disagree with the screen. Plain copies go
+ * out; nothing the chat does reaches the table. A selection is null while it
+ * is the default — always, until facts-meta.json arrives, since only the
+ * landing view shows before it. */
+window.InsynLeaderboard = Object.freeze({
+    view({ key = state.key, dir = state.dir, filter = state.filter } = {}) {
+        if (!entries || painted !== generation) {
+            return statusNode.dataset.state === 'error'
+                ? { status: 'error', message: statusNode.textContent }
+                : { status: 'loading' };
+        }
+        const sortKey = COLUMNS.some((c) => c.key === key) ? key : state.key;
+        const sortDir = dir === 'asc' ? 'asc' : 'desc';
+        const names = (set, list) => [...set].sort((a, b) => a - b).map((k) => list[k]);
+        return {
+            status: 'ready',
+            from: state.from,
+            to: state.to,
+            preset: state.preset,
+            natures: meta && !sameSet(state.natures, defaultNatures())
+                ? names(state.natures, meta.natures.map((n) => n.name)) : null,
+            instruments: meta && state.instruments.size !== meta.instruments.length
+                ? names(state.instruments, meta.instruments.map(instrumentName)) : null,
+            roles: meta && state.roles.size !== meta.position_groups.length
+                ? names(state.roles, meta.position_groups) : null,
+            key: sortKey,
+            dir: sortDir,
+            filter: String(filter),
+            companies: entries.length,
+            transactions: matchedRows,
+            deltaHidden: deltaHidden(),
+            rows: listed(String(filter), sortKey, sortDir).map((e) => ({
+                lei: e.lei, name: e.fullName, ticker: e.ticker, buy: e.buy, sell: e.sell, net: e.net,
+                pct: e.pct, buyers: e.buyers, sellers: e.sellers, tx: e.tx, latest: isoOf(e.latest),
+                mcap: e.mcap, price: e.price, avgBuy: e.avgBuy, avgSell: e.avgSell, delta: e.delta,
+            })),
+        };
+    },
+});
 
 init();

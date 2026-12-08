@@ -18,7 +18,8 @@ insider dealing in the criminal sense, which the data says nothing about.
 ## Pages
 
 - `/` is the leaderboard: net insider trading per company, 30 days by default. Period tabs, custom
-  dates, a company filter, and filters for transaction type, instrument and position.
+  dates, a company filter, and filters for transaction type, instrument and position. Its Δ price
+  column compares today's share price with the average price insiders paid in the chosen range.
 - `/transactions.html` lists every filed transaction, newest first, searchable.
 - `/company.html` is an index of companies. `/company.html?lei=LEI` is one company: totals per
   period, the names it has been filed under, and all its transactions, with excluded rows greyed
@@ -131,9 +132,24 @@ Fields:
 - `buy_value_sek`, `sell_value_sek`: total bought and sold, counted rows only.
 - `net_value_sek`: bought minus sold. Negative means insiders were net sellers.
 - `counted_transactions`: how many rows are in the totals.
+- `transactions`: in `get_current_view`, how many rows match the visitor's filters. With transaction
+  types other than the default selected, those rows and their values are in the totals too, although
+  the site does not normally count them.
+- `latest_transaction_date`: the newest matching transaction.
+- `market_cap_sek`: the current market cap in SEK. Empty when unknown.
 - `distinct_buyers`, `distinct_sellers`: how many different people or related entities bought or
   sold. One person can be in both.
 - `net_pct_of_market_cap`: net value as a percentage of market cap.
+- `share_price_sek`: the company's latest share price, in SEK, for the share class it is quoted in.
+  Empty when there is no quote from the last 7 days.
+- `avg_buy_price_sek`, `avg_sell_price_sek`: the average price insiders paid or got per share of that
+  same class: value divided by shares, over the matching rows in that class only. Options, warrants and
+  other share classes are left out, and so are free allotments at 0 SEK.
+- `price_change_pct`: the leaderboard's Δ price column. How far today's share price is above (or,
+  negative, below) the average buy price, in percent: 12.5 means 12.5% higher now. Empty when
+  there is no share price, no purchase in the quoted class, or a range over a year: it is not
+  adjusted for splits.
+- `price_change_since_sells_pct`: the same against the average sell price.
 - `transaction_date`: the day of the trade.
 - `person`: the reporting person's name as filed.
 - `position`: the person's role as filed, usually in Swedish. VD is CEO, Styrelseledamot is board
@@ -154,6 +170,8 @@ Fields:
 ## What the chat can and cannot do
 
 It can find a company, get one company's totals or transactions for any dates, read the 30-day
-leaderboard, and search or rank all transactions over at most 92 days. It has no share price
-history, no news, no company accounts and no search by person. For anything else, point to the right
+leaderboard, and search or rank all transactions over at most 92 days. On the leaderboard page it can
+also read the table the visitor has open, with all their filters, Δ price included for any dates.
+Elsewhere, Δ price comes only from the 30-day leaderboard. It has no share price history, no news,
+no company accounts and no search by person. For anything else, point to the right
 page above or to FI.

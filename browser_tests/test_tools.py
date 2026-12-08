@@ -286,6 +286,132 @@ def test_leaderboard_by_market_cap_leaves_out_the_unknown(chat, api):
     assert got["rows"][0][6] == 20
 
 
+def test_leaderboard_price_change(chat, api):
+    """leaderboard.js's Δ price: today's price over the average bought,
+    as a percent the model can read as written."""
+    got = ok(chat, api, "get_leaderboard", {})
+    at = {c: i for i, c in enumerate(got["columns"])}
+    rows = {r[at["lei"]]: r for r in got["rows"]}
+    volvo = rows[VOLVO]
+    assert volvo[at["share_price_sek"]] == 125
+    assert volvo[at["avg_buy_price_sek"]] == 100
+    assert volvo[at["price_change_pct"]] == 25
+    assert volvo[at["avg_sell_price_sek"]] == 200
+    assert volvo[at["price_change_since_sells_pct"]] == -37.5
+    big = rows[BIG]       # bought its quoted class, but has no current price
+    assert big[at["avg_buy_price_sek"]] == 200
+    assert big[at["share_price_sek"]] is None and big[at["price_change_pct"]] is None
+
+
+def test_leaderboard_by_price_change_leaves_out_the_unknown(chat, api):
+    got = ok(chat, api, "get_leaderboard", {"sort": "price_change", "direction": "asc"})
+    at = got["columns"].index("price_change_pct")
+    assert [(r[0], r[at]) for r in got["rows"]] == [(VOLVO_CAR, -20), (VOLVO, 25)]
+
+
+def view(chat, api, path, args=None):
+    """get_current_view, asked on the leaderboard at `path`: its result and
+    whether it is an error."""
+    api.replies = [stream(("tool", "t1", "get_current_view", args or {}), stop="tool_use"), stream("done")]
+    chat.start(path).ask("q")
+    (result,) = results(api.requests[-1])
+    return result.get("is_error", False), result["content"]
+
+
+def board_view(chat, api, path, args=None):
+    is_error, content = view(chat, api, path, args)
+    assert not is_error, content
+    got = json.loads(content)
+    at = {c: i for i, c in enumerate(got["columns"])}
+    return got, [{c: r[i] for c, i in at.items()} for r in got["rows"]]
+
+
+@pytest.mark.parametrize("path, offered", [("/index.html", True), ("/", True), ("/about.html", False),
+                                           ("/transactions.html", False)])
+def test_current_view_is_offered_on_the_leaderboard_only(chat, api, path, offered):
+    chat.start(path).ask("q")
+    assert ("get_current_view" in [t["name"] for t in api.requests[-1]["tools"]]) is offered
+
+
+def test_current_view_is_the_table_on_screen(chat, api):
+    got, rows = board_view(chat, api, "/index.html")
+    assert [r["lei"] for r in rows] == [VOLVO, BIG, VOLVO_CAR]
+    assert (got["from"], got["to"], got["period"]) == ("2026-11-01", "2026-12-01", "the last 30 days")
+    assert got["transaction_types"] == "Förvärv and Avyttring (the default)"
+    assert (got["instrument_types"], got["roles"], got["name_filter"]) == ("all", "all", None)
+    assert (got["sort"], got["direction"]) == ("net", "desc")
+    assert (got["companies_in_view"], got["transactions_in_view"]) == (3, 9)
+    assert got["totals"]["net_value_sek"] == 4000000 + 200000 - 8999900
+    volvo = rows[0]
+    assert (volvo["share_price_sek"], volvo["avg_buy_price_sek"], volvo["price_change_pct"]) == (125, 100, 25)
+    assert volvo["price_change_since_sells_pct"] == -37.5
+    assert volvo["net_pct_of_market_cap"] == 0.4 and volvo["latest_transaction_date"] == "2026-11-16"
+    assert rows[1]["price_change_pct"] is None
+
+
+def test_current_view_follows_the_visitors_sort_and_filter(chat, api):
+    got, rows = board_view(chat, api, "/index.html?s=delta&d=asc&q=volvo")
+    assert [(r["lei"], r["price_change_pct"]) for r in rows] == [(VOLVO_CAR, -20), (VOLVO, 25)]
+    assert (got["sort"], got["direction"], got["name_filter"]) == ("price_change", "asc", "volvo")
+
+
+def test_current_view_can_rank_and_filter_its_own_way(chat, api, page):
+    got, rows = board_view(chat, api, "/index.html?q=volvo", {"sort": "price_change", "name": ""})
+    assert [r["lei"] for r in rows] == [VOLVO, VOLVO_CAR, BIG]      # no price change: last
+    assert (got["sort"], got["direction"], got["name_filter"]) == ("price_change", "desc", None)
+    assert page.locator("#board-body tr").count() == 2              # the table is left as it was
+
+
+def test_current_view_over_any_period(chat, api):
+    got, rows = board_view(chat, api, "/index.html?p=90d")
+    assert (got["from"], got["period"]) == ("2026-09-02", "the last 90 days")
+    assert [r["lei"] for r in rows] == [BIG, VOLVO]
+    volvo = rows[1]
+    assert volvo["buy_value_sek"] == 15000 and volvo["transactions"] == 3
+    assert (volvo["avg_buy_price_sek"], volvo["price_change_pct"]) == (100, 25)   # the warrant left out
+    assert (volvo["avg_sell_price_sek"], volvo["price_change_since_sells_pct"]) == (200, -37.5)
+
+
+def test_current_view_with_an_instrument_filter(chat, api):
+    got, rows = board_view(chat, api, "/index.html?p=90d&i=Aktie")
+    assert got["instrument_types"] == "Aktie"
+    assert [r["buy_value_sek"] for r in rows if r["lei"] == VOLVO] == [10000]
+
+
+def test_current_view_has_no_price_change_past_a_year(chat, api):
+    got, rows = board_view(chat, api, "/index.html?p=all")
+    volvo = next(r for r in rows if r["lei"] == VOLVO)
+    assert volvo["price_change_pct"] is None and volvo["price_change_since_sells_pct"] is None
+    assert "splits" in got["price_change_note"]
+
+
+def test_current_view_says_what_the_page_says_when_it_fails(chat, api):
+    is_error, content = view(chat, api, "/index.html?from=2026-12-01&to=2026-11-01")
+    assert is_error and "The from date is after the to date." in content
+
+
+def test_current_view_cuts_address_text_short(chat, api):
+    got, _ = board_view(chat, api, "/index.html?q=" + "a" * 500)
+    assert got["name_filter"] == "a" * 120
+
+
+def test_the_table_still_sorts_and_filters(chat, page):
+    """The table's own order goes through the same code the view reads."""
+    chat.goto("/index.html?p=90d", {"greeting": ""})
+    names = page.locator("#board-body td.col-name a")
+    expect(names).to_have_text(["Big Company", "Volvo"])
+    page.locator('th[data-key="delta"] button').click()
+    expect(names).to_have_text(["Volvo", "Big Company"])
+    page.locator("#filter").fill("vol")
+    expect(names).to_have_text(["Volvo"])
+    expect(page.locator("#board-caption")).to_contain_text("1 of 2 companies")
+
+
+def test_current_view_bad_sort_is_an_error_result(chat, api):
+    is_error, content = view(chat, api, "/index.html", {"sort": "vibes"})
+    assert is_error and "must be one of" in content
+
+
 def test_leaderboard_net_sellers(chat, api):
     got = ok(chat, api, "get_leaderboard", {"sort": "net", "direction": "asc", "limit": 1})
     assert got["rows"][0][0] == VOLVO_CAR

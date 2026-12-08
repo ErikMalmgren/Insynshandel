@@ -33,7 +33,7 @@ window.ClaudeChatConfig = {
         + 'lines starting with a hyphen are fine for lists.',
     ].join('\n\n'),
 
-    contextUrl: '/chat-context.md?v=2',
+    contextUrl: '/chat-context.md?v=3',
     timeZone: 'Europe/Stockholm',
 
     /* Sections of chat-context.md the visitor may not turn off, by heading:

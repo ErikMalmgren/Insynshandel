@@ -103,7 +103,9 @@ visitor asks.
 - `frontend/js/chat-config.js` holds this site's settings and system prompt.
 - `frontend/js/chat-tools.js` holds the lookups Claude may make. They read the
   JSON the site publishes, in the visitor's browser. Totals are added up there,
-  not by the model.
+  not by the model. The exception, `get_current_view`, offered on the
+  leaderboard only, reads the table `leaderboard.js` has already added up,
+  through `window.InsynLeaderboard.view()`; its fields are an interface.
 - `frontend/chat-context.md` is the site description and data dictionary sent
   with each conversation. Update it when the rules or the JSON change.
 

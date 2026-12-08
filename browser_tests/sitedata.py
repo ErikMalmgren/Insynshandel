@@ -76,10 +76,29 @@ _WINDOWS = [{"period": p, "start": s, "end": "2026-12-01"} for p, s in (
     ("ytd", "2026-01-01"), ("all", "2016-07-01"))]
 
 
-def _entry(lei, name, ticker, cap, buy, sell):
+# What the leaderboard adds up for any query but the landing one. Volvo bought
+# 100 quoted shares for 10 000 (100 each) and a warrant, which is no price
+# paid for a share, and sold 20 for 4 000 (200 each); Big Company has no
+# current price. Columns as FactsYear; the days are 2026-10-01, -11-15, -11-16.
+_FACTS = {
+    "d": [3744, 3789, 3789, 3790],
+    "c": [1, 0, 0, 0],
+    "p": [0, 0, 0, 1],
+    "n": [0, 0, 0, 1],
+    "i": [0, 0, 1, 0],
+    "r": [1, 1, 1, 1],
+    "v": [200000, 10000, 5000, 4000],
+    "q": [1000, 100, 0, 20],
+}
+
+
+def _entry(lei, name, ticker, cap, buy, sell, price=None, buy_q=0, sell_q=0):
+    """buy_q and sell_q are shares of the class `price` is quoted for, as
+    board.json carries them; the value behind them is all of buy or sell."""
     return {"lei": lei, "name": name, "short_name": name, "ticker": ticker, "market_cap": cap,
-            "price": 100.0, "buy": buy, "sell": sell, "buy_q": 1, "buy_qv": buy, "sell_q": 0,
-            "sell_qv": sell, "tx": 3, "buyers": 2, "sellers": 1, "latest": 3790}
+            "price": price, "buy": buy, "sell": sell, "buy_q": buy_q, "buy_qv": buy if buy_q else 0,
+            "sell_q": sell_q, "sell_qv": sell if sell_q else 0, "tx": 3, "buyers": 2, "sellers": 1,
+            "latest": 3790}
 
 
 FILES = {
@@ -102,13 +121,19 @@ FILES = {
     "board.json": {
         "build": "b1", "epoch": "2016-07-01", "period": "30d", "start": "2026-11-01", "end": "2026-12-01",
         "rows": 9, "computed_at": NOW, "entries": [
-            _entry(VOLVO, "AB Volvo", "VOLV-B", 1e9, 5000000, 1000000),
-            _entry(VOLVO_CAR, "Volvo Car AB", "VOLCAR-B", None, 100, 9000000),
-            _entry(BIG, "Big Company AB", None, 1e6, 200000, 0)]},
+            _entry(VOLVO, "AB Volvo", "VOLV-B", 1e9, 5000000, 1000000, 125.0, 50000, 5000),
+            _entry(VOLVO_CAR, "Volvo Car AB", "VOLCAR-B", None, 100, 9000000, 40.0, 2),
+            _entry(BIG, "Big Company AB", None, 1e6, 200000, 0, None, 1000)]},
     "facts-meta.json": {
-        "build": "b1", "epoch": "2016-07-01", "windows": _WINDOWS, "years": [2026], "companies": [],
-        "natures": _NATURES, "instruments": ["Aktie"], "position_groups": ["VD"], "row_count": 0,
-        "computed_at": NOW},
+        "build": "b1", "epoch": "2016-07-01", "windows": _WINDOWS, "years": [2026],
+        "companies": [
+            {"lei": VOLVO, "name": "AB Volvo", "short_name": "Volvo", "ticker": "VOLV-B",
+             "market_cap": 1e9, "price": 125.0},
+            {"lei": BIG, "name": "Big Company AB", "short_name": "Big Company", "ticker": None,
+             "market_cap": 1e6, "price": None}],
+        "natures": _NATURES, "instruments": [{"name": "Aktie", "rows": 3}, {"name": "Teckningsoption", "rows": 1}],
+        "position_groups": ["VD"], "row_count": len(_FACTS["d"]), "computed_at": NOW},
+    "facts/2026.json": {"build": "b1", "year": 2026, "count": len(_FACTS["d"]), **_FACTS},
     "tx-index.json": {"fields": _FIELDS, "months": [{"month": "2026-11", "count": len(_NOVEMBER)}],
                       "windows": _WINDOWS, "natures": _NATURES, "row_count": len(_NOVEMBER),
                       "computed_at": NOW},

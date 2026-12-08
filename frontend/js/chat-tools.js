@@ -3,9 +3,11 @@
  * Adds `tools`, `toolGroups` and `pageContext` to window.ClaudeChatConfig;
  * claude-chat.js offers the tools to the model and runs the ones it calls,
  * lets the visitor turn the groups off, and sends what pageContext says the
- * visitor has open. Every tool reads a file the site already publishes,
- * through insyn.js, so a file is fetched once per page. None of them takes a
- * URL or a path.
+ * visitor has open. Every tool but one reads a file the site already
+ * publishes, through insyn.js, so a file is fetched once per page. None of
+ * them takes a URL or a path. The one, get_current_view, reads the table the
+ * leaderboard has added up, through window.InsynLeaderboard.view() in
+ * leaderboard.js: renaming a field there breaks it.
  *
  * Totals are added up here, over every matching row, before the list is cut
  * to size: the model is never asked to do arithmetic, and a truncated list
@@ -264,16 +266,21 @@
         },
     };
 
+    const SORT_BY = ['net', 'bought', 'sold', 'pct_of_market_cap', 'buyers', 'sellers', 'price_change'];
+
     const leaderboard = {
         name: 'get_leaderboard',
         group: 'leaderboard',
         description: 'The site\'s leaderboard for the last 30 days: companies ranked by insider trading, counted rows '
-            + 'only. For any other dates use search_transactions with group_by "company".',
+            + 'only, with the leaderboard\'s Δ price: today\'s share price against the average price insiders paid. '
+            + 'For any other dates use search_transactions with group_by "company", which has no price change.',
         input_schema: object({
             sort: {
-                type: 'string', enum: ['net', 'bought', 'sold', 'pct_of_market_cap', 'buyers', 'sellers'],
+                type: 'string', enum: SORT_BY,
                 description: 'What to rank by. Default: net. Ranking by value favours large companies; '
-                    + 'pct_of_market_cap does not, but leaves out companies with no known market cap.',
+                    + 'pct_of_market_cap does not, but leaves out companies with no known market cap. '
+                    + 'price_change leaves out companies with no current share price or no purchases of the '
+                    + 'quoted share class.',
             },
             direction: {
                 type: 'string', enum: ['desc', 'asc'],
@@ -282,28 +289,38 @@
             limit: { type: 'integer', description: 'How many companies, up to 25. Default: 10.' },
         }),
         async run(input) {
-            const sort = oneOf(input.sort, ['net', 'bought', 'sold', 'pct_of_market_cap', 'buyers', 'sellers'],
-                'net', 'sort');
+            const sort = oneOf(input.sort, SORT_BY, 'net', 'sort');
             const down = oneOf(input.direction, ['desc', 'asc'], 'desc', 'direction') === 'desc';
             const { url, getJSON } = await site();
             const board = await getJSON(url.board());
             const entries = board.entries.map((e) => {
                 const net = e.buy - e.sell;
+                /* leaderboard.js's Δ price, on the shares of the class the
+                 * price is quoted for. The board is 30 days, so the page's
+                 * one-year cutoff (splits are not adjusted) never applies. */
+                const avgBuy = e.buy_q > 0 ? e.buy_qv / e.buy_q : null;
+                const avgSell = e.sell_q > 0 ? e.sell_qv / e.sell_q : null;
+                const change = (avg) => (e.price && avg ? (100 * e.price) / avg - 100 : null);
                 return {
                     e, net, bought: e.buy, sold: e.sell, buyers: e.buyers, sellers: e.sellers,
                     pct_of_market_cap: e.market_cap ? (100 * net) / e.market_cap : null,
+                    avgBuy, avgSell, price_change: change(avgBuy), sellChange: change(avgSell),
                 };
             }).filter((x) => x[sort] !== null)
                 .sort((a, b) => (down ? b[sort] - a[sort] : a[sort] - b[sort]));
+            const fixed = (n, digits) => (n === null ? null : Number(n.toFixed(digits)));
             const rows = entries.map((x) => [x.e.lei, x.e.name, x.e.ticker, round(x.bought), round(x.sold),
-                round(x.net), x.pct_of_market_cap === null ? null : Number(x.pct_of_market_cap.toFixed(3)),
-                x.e.tx, x.buyers, x.sellers]);
+                round(x.net), fixed(x.pct_of_market_cap, 3), x.e.tx, x.buyers, x.sellers,
+                fixed(x.e.price || null, 2), fixed(x.avgBuy, 2), fixed(x.price_change, 1),
+                fixed(x.avgSell, 2), fixed(x.sellChange, 1)]);
             return {
                 label: `Looked up the leaderboard, ${board.start} to ${board.end}, by ${sort.replace(/_/g, ' ')}`,
                 href: '/',
                 content: table(
                     ['lei', 'name', 'ticker', 'buy_value_sek', 'sell_value_sek', 'net_value_sek',
-                        'net_pct_of_market_cap', 'counted_transactions', 'distinct_buyers', 'distinct_sellers'],
+                        'net_pct_of_market_cap', 'counted_transactions', 'distinct_buyers', 'distinct_sellers',
+                        'share_price_sek', 'avg_buy_price_sek', 'price_change_pct', 'avg_sell_price_sek',
+                        'price_change_since_sells_pct'],
                     rows, rows.length,
                     { from: board.start, to: board.end, sort, computed_at: board.computed_at },
                     limit(input.limit, 10, 25)),
@@ -421,12 +438,124 @@
         },
     };
 
-    config.tools = [findCompany, companyTotals, companyTransactions, leaderboard, searchTransactions];
+    /* ---------- the leaderboard the visitor has open ----------
+     *
+     * Read from the page rather than the files: leaderboard.js has already
+     * added up the visitor's own query — any dates, transaction types,
+     * instruments and roles — so these are the table's numbers to the digit,
+     * Δ price included. Offered on the leaderboard only. */
+
+    /* this lookup's sort names, as get_leaderboard's, to the page's column keys */
+    const VIEW_SORT = {
+        net: 'net', bought: 'buy', sold: 'sell', pct_of_market_cap: 'pct', buyers: 'buyers',
+        price_change: 'delta', latest: 'latest', transactions: 'tx', market_cap: 'mcap', name: 'name',
+    };
+    const VIEW_WAIT_MS = 8000;      // a query still adding up its year files
+
+    async function readView(board, options, signal) {
+        for (let waited = 0; ; waited += 250) {
+            const view = board.view(options);
+            if (view.status !== 'loading') return view;
+            if (waited >= VIEW_WAIT_MS) throw new Error('The leaderboard is still loading the visitor\'s query.');
+            await new Promise((resolve) => { setTimeout(resolve, 250); });
+            if (signal) signal.throwIfAborted();
+        }
+    }
+
+    const currentView = {
+        name: 'get_current_view',
+        group: 'leaderboard',
+        description: 'The leaderboard exactly as the visitor has it open: their dates, transaction types, instrument '
+            + 'types, roles and name filter, in their sort order, with the table\'s own figures, Δ price included. '
+            + 'Use it for questions about what is on screen. It is the only lookup with Δ price for dates other than '
+            + 'the last 30 days, and the only one that follows the instrument and role filters.',
+        input_schema: object({
+            sort: {
+                type: 'string', enum: Object.keys(VIEW_SORT),
+                description: 'Rank another way than the visitor does. Default: their order. Companies without '
+                    + 'the figure, such as no market cap or no price change, go last either way.',
+            },
+            direction: {
+                type: 'string', enum: ['desc', 'asc'],
+                description: 'desc puts the largest first. Default: the visitor\'s, or with sort, desc (asc for name).',
+            },
+            name: {
+                type: 'string',
+                description: 'Only companies whose name or ticker contains this, in place of the visitor\'s own '
+                    + 'name filter. An empty string lists every company.',
+            },
+            limit: { type: 'integer', description: `How many companies from the top, up to ${MAX_ROWS}. Default: 25.` },
+        }),
+        async run(input, { signal } = {}) {
+            const board = window.InsynLeaderboard;
+            if (!board) throw new Error('The leaderboard has not loaded on this page.');
+            const sort = oneOf(input.sort, Object.keys(VIEW_SORT), null, 'sort');
+            const direction = oneOf(input.direction, ['desc', 'asc'], null, 'direction');
+            const options = {};
+            if (sort) {
+                options.key = VIEW_SORT[sort];
+                options.dir = direction || (sort === 'name' ? 'asc' : 'desc');
+            } else if (direction) {
+                options.dir = direction;
+            }
+            if (typeof input.name === 'string') options.filter = tidy(input.name);
+
+            const view = await readView(board, options, signal);
+            if (view.status === 'error') {
+                throw new Error(`The leaderboard could not show this view: ${tidy(view.message)}`);
+            }
+            const fixed = (n, digits) => (typeof n === 'number' ? Number(n.toFixed(digits)) : null);
+            const pct = (n) => (typeof n === 'number' ? 100 * n : null);
+            const rows = view.rows.map((e) => [e.lei, e.name, e.ticker, round(e.buy), round(e.sell), round(e.net),
+                fixed(pct(e.pct), 3), e.tx, e.buyers, e.sellers, e.latest, round(e.mcap),
+                fixed(e.price || null, 2), fixed(e.avgBuy, 2), fixed(pct(e.delta), 1), fixed(e.avgSell, 2),
+                fixed(e.price && e.avgSell && !view.deltaHidden ? (100 * e.price) / e.avgSell - 100 : null, 1)]);
+            const sum = (k) => round(view.rows.reduce((total, e) => total + (e[k] || 0), 0));
+            const listOf = (names, fallback) => (names === null ? fallback : names.join(', ') || 'none');
+            return {
+                label: `Read the leaderboard you have open, ${view.from} to ${view.to}: `
+                    + `${view.rows.length} ${view.rows.length === 1 ? 'company' : 'companies'}`,
+                href: `/${window.location.search}`,
+                content: table(
+                    ['lei', 'name', 'ticker', 'buy_value_sek', 'sell_value_sek', 'net_value_sek',
+                        'net_pct_of_market_cap', 'transactions', 'distinct_buyers', 'distinct_sellers',
+                        'latest_transaction_date', 'market_cap_sek', 'share_price_sek', 'avg_buy_price_sek',
+                        'price_change_pct', 'avg_sell_price_sek', 'price_change_since_sells_pct'],
+                    rows, rows.length,
+                    {
+                        from: view.from,
+                        to: view.to,
+                        period: view.preset === null ? 'custom dates' : PRESETS[view.preset] || view.preset,
+                        transaction_types: listOf(view.natures, 'Förvärv and Avyttring (the default)'),
+                        instrument_types: listOf(view.instruments, 'all'),
+                        roles: listOf(view.roles, 'all'),
+                        name_filter: tidy(view.filter) || null,     // from the address
+                        sort: Object.keys(VIEW_SORT).find((k) => VIEW_SORT[k] === view.key),
+                        direction: view.dir,
+                        companies_in_view: view.companies,
+                        transactions_in_view: view.transactions,
+                        totals: { buy_value_sek: sum('buy'), sell_value_sek: sum('sell'), net_value_sek: sum('net') },
+                        ...(view.deltaHidden ? {
+                            price_change_note: 'Not given for ranges over a year: neither price is adjusted for splits.',
+                        } : {}),
+                    },
+                    limit(input.limit, 25, MAX_ROWS)),
+            };
+        },
+    };
+
+    const onLeaderboard = ['/', '/index.html'].includes(window.location.pathname);
+
+    config.tools = [findCompany, companyTotals, companyTransactions, leaderboard,
+        ...(onLeaderboard ? [currentView] : []), searchTransactions];
 
     /* The company tools go together: the other two need find_company's LEI. */
     config.toolGroups = [
         { id: 'company', label: 'Company lookups', description: 'find a company, its totals and its transactions' },
-        { id: 'leaderboard', label: 'Leaderboard', description: 'the last 30 days' },
+        {
+            id: 'leaderboard', label: 'Leaderboard',
+            description: onLeaderboard ? 'the last 30 days, and the view you have open' : 'the last 30 days',
+        },
         { id: 'search', label: 'Search across all companies', description: `up to ${MAX_DAYS} days at a time` },
     ];
 
@@ -493,8 +622,11 @@
             `- sorted by: ${sort}, ${ascending ? 'smallest' : 'largest'} first`,
         ];
         if (q.get('q')) lines.push(`- name filter: ${quoted(q.get('q'))}`);
+        lines.push('The table itself is not in this summary: get_current_view returns its rows as shown, '
+            + 'Δ price included.');
         if (instruments || roles) {
-            lines.push('The lookups cannot filter by instrument type or role, so they cannot reproduce this view exactly.');
+            lines.push('The other lookups cannot filter by instrument type or role, so only get_current_view '
+                + 'matches this view.');
         }
         const p = period(q);
         return { label: `the leaderboard, ${p.replace(' (the default)', '')}`, text: lines.join('\n') };

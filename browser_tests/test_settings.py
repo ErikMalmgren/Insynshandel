@@ -258,7 +258,14 @@ def test_the_leaderboard_names_what_the_lookups_cannot_do(chat, api, page):
     block = api.requests[0]["messages"][0]["content"][0]["text"]
     assert "- period: the last 90 days" in block
     assert "- roles: none" in block and "- sorted by: net as % of market cap, smallest first" in block
-    assert "cannot filter by instrument type or role" in block
+    assert "cannot filter by instrument type or role, so only get_current_view" in block
+
+
+def test_the_leaderboard_points_to_its_table(chat, api, page):
+    chat.start("/index.html").ask("Hello")
+    block = api.requests[0]["messages"][0]["content"][0]["text"]
+    assert "get_current_view returns its rows as shown, Δ price included" in block
+    assert "instrument type or role" not in block
 
 
 def test_address_text_is_cut_short(chat, api, page):
