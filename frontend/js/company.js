@@ -18,7 +18,7 @@ const PERIOD_LABEL = {
     ytd: 'year to date', all: 'all time',
 };
 
-const TX_COLUMNS = 11;
+const TX_COLUMNS = 10;
 
 const statusNode = document.getElementById('status');
 const detailNode = document.getElementById('detail');
@@ -258,19 +258,18 @@ function txRow(t) {
         /* Verbatim — FI's dates are Europe/Stockholm local text and must
          * not be parsed and re-rendered through Date(). */
         el('td', { class: 'tx-date', text: t.transaction_date }),
-        el('td', { class: 'opt muted', text: t.published_date }),
         el('td', { text: t.pdmr }),
-        el('td', { class: 'opt muted', text: t.position }),
         el('td', { text: t.nature }),
-        el('td', { class: 'opt', text: instrumentOf(t) }),
-        t.volume === null ? dashCell() : el('td', { class: 'num', text: fmt.full(t.volume) }),
-        t.price === null ? dashCell() : el('td', { class: 'num', text: fmt.price(t.price) }),
-        el('td', { class: 'opt muted', text: t.currency }),
         /* sign is applied here so a sale reads as negative in the list the
          * same way it does in the totals; gross_value_sek is unsigned. */
         t.gross_value_sek === null || !t.is_counted
             ? dashCell()
             : moneyCell(t.gross_value_sek * (t.sign || 1), { signed: true }),
+        t.volume === null ? dashCell() : el('td', { class: 'num', text: fmt.full(t.volume) }),
+        t.price === null ? dashCell() : el('td', { class: 'num', text: fmt.price(t.price) }),
+        el('td', { class: 'opt muted', text: t.currency }),
+        el('td', { class: 'opt', text: instrumentOf(t) }),
+        el('td', { class: 'opt muted', text: t.position }),
         /* No row is ever uncounted without a reason, so the
          * reason is shown rather than left as a silent blank. */
         el('td', {
@@ -323,13 +322,11 @@ function shared(run, get) {
     return run.every((t) => get(t) === v) ? v : undefined;
 }
 
-const span = (a, b) => (a === b ? a : `${a} → ${b}`);
 const mixedCell = (cls) => el('td', { class: [cls, 'muted'].filter(Boolean).join(' '), text: 'mixed' });
 
 /* A run's summary row; `toggle` is its date cell's content. */
 function runRow(run, toggle) {
     const newest = run[0];
-    const published = run.map((t) => t.published_date).sort();
     const nature = shared(run, (t) => t.nature);
     const instrument = shared(run, instrumentOf);
     const currency = shared(run, (t) => t.currency);
@@ -352,17 +349,16 @@ function runRow(run, toggle) {
         el('td', { class: 'tx-date' },
             toggle,
             el('span', { class: 'muted', text: ` ${fmt.int(run.length)} rows` })),
-        el('td', { class: 'opt muted', text: span(published[0], published[published.length - 1]) }),
         el('td', { text: newest.pdmr }),
-        position === undefined ? mixedCell('opt') : el('td', { class: 'opt muted', text: position }),
         nature === undefined ? mixedCell() : el('td', { text: nature }),
-        instrument === undefined ? mixedCell('opt') : el('td', { class: 'opt', text: instrument }),
+        valued.length ? moneyCell(value, { signed: true }) : dashCell(),
         volume === null ? dashCell() : el('td', { class: 'num', text: fmt.full(volume) }),
         price === null
             ? dashCell()
             : el('td', { class: 'num', title: 'volume-weighted average', text: fmt.price(price) }),
         currency === undefined ? mixedCell('opt') : el('td', { class: 'opt muted', text: currency }),
-        valued.length ? moneyCell(value, { signed: true }) : dashCell(),
+        instrument === undefined ? mixedCell('opt') : el('td', { class: 'opt', text: instrument }),
+        position === undefined ? mixedCell('opt') : el('td', { class: 'opt muted', text: position }),
         el('td', {
             class: counted ? null : 'muted',
             text: counted === run.length ? 'yes'
@@ -443,15 +439,14 @@ function transactionList(c) {
 
     const head = el('thead', {}, el('tr', {}, [
         el('th', { scope: 'col', text: 'date' }),
-        el('th', { scope: 'col', class: 'opt', text: 'published' }),
         el('th', { scope: 'col', text: 'person' }),
-        el('th', { scope: 'col', class: 'opt', text: 'position' }),
         el('th', { scope: 'col', text: 'nature' }),
-        el('th', { scope: 'col', class: 'opt', text: 'instrument' }),
+        el('th', { scope: 'col', class: 'num', text: 'value SEK' }),
         el('th', { scope: 'col', class: 'num', text: 'volume' }),
         el('th', { scope: 'col', class: 'num', text: 'price' }),
         el('th', { scope: 'col', class: 'opt', text: 'ccy' }),
-        el('th', { scope: 'col', class: 'num', text: 'value SEK' }),
+        el('th', { scope: 'col', class: 'opt', text: 'instrument' }),
+        el('th', { scope: 'col', class: 'opt', text: 'position' }),
         el('th', { scope: 'col', text: 'counted' }),
     ]));
     const table = el('table', {}, head);
