@@ -286,6 +286,12 @@ class Chat:
     def ask(self, text):
         return self.send(text).idle()
 
+    def menu(self, item):
+        """Choose an item behind the header's ⋯ button."""
+        self.page.get_by_role("button", name="More options").click()
+        self.page.get_by_role("button", name=item, exact=True).click()
+        return self
+
     def storage(self, area):
         return self.page.evaluate(f"Object.fromEntries(Object.entries({area}))")
 

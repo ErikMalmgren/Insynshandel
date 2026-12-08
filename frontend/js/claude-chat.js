@@ -508,17 +508,23 @@
     }
 
     /* The colours are the page's own custom properties, which inherit through
-     * the shadow boundary, so the widget follows the site's theme. */
+     * the shadow boundary, so the widget follows the site's theme. The panel
+     * and the launcher float over the page, so they sit on --raised, inside a
+     * --frame edge and a --shadow darker than the page: on the site's dark
+     * background neither a grey border nor a black shadow would show. What the
+     * visitor types into sits inset, on the page's own --bg. */
     const CSS = `
 :host {
     all: initial;
     --cc-accent: var(--prompt, #7ee787);
-    --cc-bg: var(--bg, #0d1117);
+    --cc-surface: var(--raised, #161b22);
+    --cc-inset: var(--bg, #0d1117);
     --cc-fg: var(--fg, #c9d1d9);
     --cc-muted: var(--muted, #8b949e);
     --cc-link: var(--link, #79c0ff);
     --cc-rule: var(--rule, #21262d);
-    --cc-raised: var(--hover, #161b22);
+    --cc-frame: var(--frame, color-mix(in srgb, var(--cc-accent) 50%, var(--cc-surface)));
+    --cc-shadow: var(--shadow, #010409);
     --cc-err: var(--err, #ff7b72);
     --cc-focus: var(--focus, #f0883e);
 }
@@ -529,17 +535,21 @@
     z-index: 1000;
     font: 15px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
     color: var(--cc-fg);
-    background: var(--cc-bg);
-    border: 1px solid var(--cc-rule);
+    background: var(--cc-surface);
+    border: 1px solid var(--cc-frame);
+    box-shadow: 0 1rem 3rem var(--cc-shadow), 0 .2rem .6rem var(--cc-shadow);
 }
 .launcher {
     bottom: 1rem;
-    padding: .5rem .9rem;
+    padding: .55rem 1rem;
     color: var(--cc-accent);
     border-color: var(--cc-accent);
+    font-weight: 700;
+    box-shadow: 0 .4rem 1.2rem var(--cc-shadow);
     cursor: pointer;
 }
-.launcher:hover { background: var(--cc-raised); }
+.launcher:hover { background: var(--cc-inset); }
+.glyph { margin-right: 1ch; }
 .right { right: 1rem; }
 .left { left: 1rem; }
 .panel {
@@ -551,19 +561,75 @@
     height: 40rem;
     max-height: calc(100vh - 2rem);
     max-height: calc(100dvh - 2rem);
-    box-shadow: 0 .5rem 2rem rgb(0 0 0 / 35%);
+    border-top: 2px solid var(--cc-accent);
+    /* the second line is dropped where display cannot transition: those
+     * browsers fade nothing out, but still fade in */
+    transition: opacity .15s ease-out, transform .15s ease-out;
+    transition: opacity .15s ease-out, transform .15s ease-out, display .15s allow-discrete;
+}
+.panel[hidden] { opacity: 0; transform: translateY(.5rem); pointer-events: none; }
+@starting-style {
+    .panel:not([hidden]) { opacity: 0; transform: translateY(.5rem); }
 }
 button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--cc-focus); outline-offset: 1px; }
 a { color: var(--cc-link); }
 header {
+    position: relative;
     display: flex;
-    align-items: baseline;
-    gap: 1rem;
-    padding: .6rem .9rem;
-    border-bottom: 1px solid var(--cc-rule);
+    align-items: center;
+    gap: .4rem;
+    padding: .35rem .4rem .35rem .9rem;
+    background: var(--cc-inset);
+    border-bottom: 1px solid var(--cc-frame);
 }
-h2 { flex: 1; margin: 0; font: inherit; font-weight: 700; color: var(--cc-accent); }
+h2 {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font: inherit;
+    font-weight: 700;
+    color: var(--cc-accent);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.icon {
+    min-width: 2rem;
+    height: 2rem;
+    padding: 0 .4rem;
+    border: 1px solid transparent;
+    background: none;
+    color: var(--cc-muted);
+    font-size: 1.15em;
+    line-height: 1;
+    cursor: pointer;
+}
+.icon:hover, .icon[aria-expanded="true"] { color: var(--cc-fg); border-color: var(--cc-rule); }
+.more { position: relative; display: flex; }
+.menu {
+    position: absolute;
+    top: calc(100% + .35rem);
+    right: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    min-width: 13rem;
+    padding: .3rem 0;
+    background: var(--cc-surface);
+    border: 1px solid var(--cc-frame);
+    box-shadow: 0 .5rem 1.5rem var(--cc-shadow);
+}
+.item {
+    padding: .45rem .9rem;
+    border: 0;
+    background: none;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.item:hover { background: var(--cc-inset); color: var(--cc-link); }
+.item:disabled { background: none; color: var(--cc-muted); cursor: default; }
 .plain {
     padding: 0;
     border: 0;
@@ -572,31 +638,40 @@ h2 { flex: 1; margin: 0; font: inherit; font-weight: 700; color: var(--cc-accent
     cursor: pointer;
 }
 .plain:hover { text-decoration: underline; }
-.plain:disabled, .go:disabled { color: var(--cc-muted); cursor: default; text-decoration: none; }
 .view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.key { padding: .9rem; overflow-y: auto; gap: .8rem; }
-.key p, .key ul { margin: 0; }
+.about, .form, .loading { display: flex; flex-direction: column; padding: .9rem; gap: .8rem; }
+/* The notes scroll and the form stays put. Where even the form will not fit
+ * (a tiny window, a huge root font) the whole screen scrolls instead. */
+.key { overflow-y: auto; }
+.about { flex: 1 1 auto; min-height: 4em; overflow-y: auto; }
+.form { flex: none; padding-top: .8rem; border-top: 1px solid var(--cc-rule); gap: .7rem; }
+.key p, .key ul, .loading p { margin: 0; }
 .key ul { padding-left: 1.2rem; }
 .key li { margin-bottom: .35rem; }
 .field { display: flex; flex-direction: column; gap: .25rem; }
 .check { display: flex; gap: .5rem; align-items: baseline; }
+input[type="checkbox"] { accent-color: var(--cc-accent); }
 .muted { color: var(--cc-muted); }
 .error { color: var(--cc-err); }
-input[type="password"], input[type="text"], select, textarea {
+input[type="password"], input[type="text"], select {
     width: 100%;
     min-width: 0;
     padding: .35rem .5rem;
-    border: 1px solid var(--cc-rule);
-    background: var(--cc-bg);
+    border: 1px solid var(--cc-frame);
+    background: var(--cc-inset);
 }
+option { background: var(--cc-inset); color: var(--cc-fg); }
 .go {
     padding: .35rem .9rem;
     border: 1px solid var(--cc-accent);
-    background: none;
-    color: var(--cc-accent);
+    background: var(--cc-accent);
+    color: var(--cc-inset);
+    font-weight: 700;
     cursor: pointer;
 }
-.go:disabled { border-color: var(--cc-rule); }
+.go:hover { text-decoration: underline; }
+.go.stop { background: none; color: var(--cc-err); border-color: var(--cc-err); }
+.go:disabled { background: none; color: var(--cc-muted); border-color: var(--cc-rule); cursor: default; text-decoration: none; }
 .bar {
     display: flex;
     align-items: center;
@@ -606,21 +681,88 @@ input[type="password"], input[type="text"], select, textarea {
 }
 .bar > div { flex: 1; min-width: 0; }
 .bar .plain { white-space: nowrap; }
-.log { flex: 1; min-height: 0; overflow-y: auto; padding: .9rem; }
-.log > * { margin: 0 0 .8rem; overflow-wrap: anywhere; }
-.msg { white-space: pre-wrap; padding: .5rem .7rem; border: 1px solid var(--cc-rule); }
-.msg.user { margin-left: 2rem; background: var(--cc-raised); }
-.msg.assistant { border-left: 2px solid var(--cc-accent); }
+.log {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: .9rem;
+    scrollbar-width: thin;
+    scrollbar-color: var(--cc-rule) transparent;
+}
+.log > * { margin: 0 0 .7rem; overflow-wrap: anywhere; }
+/* A transcript: each line hangs off its speaker. The label is generated
+ * content from data-who, so a message stays one text node. */
+.msg { position: relative; padding-left: 9ch; white-space: pre-wrap; }
+.msg::before {
+    content: attr(data-who) " ›";
+    position: absolute;
+    top: 0;
+    left: 0;
+    font-weight: 700;
+    color: var(--cc-accent);
+}
+.msg.user::before { color: var(--cc-link); }
+.msg.user:not(:first-child) { margin-top: 1.4rem; }
 .msg.failed { opacity: .55; }
-.lookup { font-size: .87em; color: var(--cc-muted); }
-.note { font-size: .93em; color: var(--cc-muted); }
+/* the smaller type is divided out, so these line up with the messages' text */
+.lookup { padding-left: calc(9ch / .87); font-size: .87em; color: var(--cc-muted); }
+.lookup::before { content: "· "; }
+.note { padding-left: calc(9ch / .93); font-size: .93em; color: var(--cc-muted); }
 .note.error { color: var(--cc-err); }
-.compose { display: flex; gap: .6rem; align-items: flex-end; padding: .6rem .9rem; border-top: 1px solid var(--cc-rule); }
-textarea { resize: none; height: 4.2rem; }
-footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
+.thinking::after {
+    content: "▋";
+    content: "▋" / "";
+    margin-left: .4ch;
+    color: var(--cc-accent);
+    animation: cc-blink 1s steps(1) infinite;
+}
+@keyframes cc-blink { 50% { opacity: 0; } }
+.compose {
+    display: flex;
+    gap: .5rem;
+    align-items: flex-end;
+    margin: .6rem .9rem .5rem;
+    padding: .3rem .3rem .3rem .7rem;
+    background: var(--cc-inset);
+    border: 1px solid var(--cc-frame);
+}
+/* the box, not the bare textarea inside it, shows where the focus is */
+.compose:focus-within { border-color: var(--cc-accent); box-shadow: 0 0 0 1px var(--cc-accent); }
+.compose textarea:focus-visible { outline: none; }
+.prompt { align-self: flex-start; padding: .3rem 0; color: var(--cc-accent); font-weight: 700; }
+textarea {
+    flex: 1;
+    min-width: 0;
+    max-height: 10rem;
+    padding: .3rem 0;
+    border: 0;
+    background: none;
+    resize: none;
+    caret-color: var(--cc-accent);
+}
+.hint, footer { margin: 0; padding: 0 .9rem .55rem; font-size: .8em; color: var(--cc-muted); }
+footer:empty { display: none; }
 @media (max-width: 30rem), (max-height: 26rem) {
-    .panel { inset: 0; width: auto; max-width: none; height: auto; max-height: none; border: 0; }
+    .panel {
+        inset: 0;
+        width: auto;
+        max-width: none;
+        height: auto;
+        max-height: none;
+        border-width: 2px 0 0;
+        box-shadow: none;
+    }
     .launcher, .panel { font-size: 16px; }
+    textarea { max-height: 40vh; }
+}
+/* too narrow to hang the lines: the speaker goes above instead */
+@media (max-width: 30rem) {
+    .msg, .lookup, .note { padding-left: 0; }
+    .msg::before { position: static; display: block; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .panel { transition: none; }
+    .thinking::after { animation: none; }
 }
 @media print { .launcher, .panel { display: none; } }
 `;
@@ -639,16 +781,39 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
 
     const side = cfg.position === 'bottom-left' ? 'left' : 'right';
 
-    const launcher = h('button', {
-        type: 'button', class: `launcher ${side}`, 'aria-expanded': 'false', text: cfg.title,
-        onclick: () => openPanel(),
-    });
+    /* a terminal prompt in front of the title; not part of its name */
+    const glyph = () => h('span', { class: 'glyph', 'aria-hidden': 'true', text: '>_' });
 
-    const forgetButton = h('button', {
-        type: 'button', class: 'plain', text: 'Forget key', hidden: true, onclick: () => forgetKey(),
+    const launcher = h('button', {
+        type: 'button', class: `launcher ${side}`, 'aria-expanded': 'false',
+        onclick: () => openPanel(),
+    }, glyph(), cfg.title);
+
+    /* The rarely needed actions, behind ⋯. A disclosure rather than an ARIA
+     * menu: the items are plain buttons, reached with Tab. */
+    const refreshButton = h('button', {
+        type: 'button', class: 'item', text: 'Refresh models',
+        onclick: () => {
+            closeMenu(false);
+            refreshModels();
+        },
     });
+    const forgetButton = h('button', {
+        type: 'button', class: 'item', text: 'Forget key',
+        onclick: () => {
+            closeMenu(false);
+            forgetKey();
+        },
+    });
+    const menu = h('div', { class: 'menu', id: 'cc-menu', hidden: true }, refreshButton, forgetButton);
+    const menuButton = h('button', {
+        type: 'button', class: 'icon', text: '⋯', 'aria-label': 'More options',
+        'aria-expanded': 'false', 'aria-controls': 'cc-menu', hidden: true,
+        onclick: () => (menu.hidden ? openMenu() : closeMenu(true)),
+    });
+    const more = h('div', { class: 'more' }, menuButton, menu);
     const closeButton = h('button', {
-        type: 'button', class: 'plain', 'aria-label': 'Close chat', text: 'Close', onclick: () => closePanel(),
+        type: 'button', class: 'icon', 'aria-label': 'Close chat', text: '×', onclick: () => closePanel(),
     });
 
     /* the key screen */
@@ -662,7 +827,7 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
     });
     const rememberBox = h('input', { type: 'checkbox', id: 'cc-remember' });
     const startButton = h('button', { type: 'button', class: 'go', text: 'Start', onclick: () => submitKey() });
-    const keyView = h('div', { class: 'view key', hidden: true },
+    const keyView = h('div', { class: 'view key', hidden: true }, h('div', { class: 'about' },
         h('p', { text: `Chat with ${provider.assistantLabel} using your own ${provider.label} API key. You pay `
             + `${provider.label} for what you use.` }),
         h('ul', {},
@@ -674,15 +839,17 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
                 `. A ${provider.assistantLabel}.ai subscription does not come with one.`),
             h('li', { text: 'Use a separate Console workspace with a low spend limit, and create the key '
                 + 'in that workspace rather than for the whole organization.' }),
-            cfg.keyNotes.map((text) => h('li', { text }))),
+            cfg.keyNotes.map((text) => h('li', { text })))),
+    /* the form stays in view however long the notes above it run */
+    h('div', { class: 'form' },
         h('div', { class: 'field' }, h('label', { for: 'cc-key', text: 'API key' }), keyInput),
         h('div', { class: 'check' }, rememberBox,
             h('label', { for: 'cc-remember' }, 'Remember on this device ',
                 h('span', { class: 'muted', text: '(for 30 days; otherwise until this tab closes)' }))),
         keyError,
-        h('div', {}, startButton));
+        h('div', {}, startButton)));
 
-    const loadingView = h('div', { class: 'view key', hidden: true },
+    const loadingView = h('div', { class: 'view loading', hidden: true },
         h('p', { class: 'muted', role: 'status', text: 'Loading models…' }));
 
     /* the chat */
@@ -694,14 +861,11 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
         autocomplete: 'off', hidden: true,
         onchange: () => write('localStorage', CHOICE, modelInput.value.trim()),
     });
-    const refreshButton = h('button', {
-        type: 'button', class: 'plain', text: 'Refresh', 'aria-label': 'Refresh models',
-        onclick: () => refreshModels(),
-    });
-    const clearButton = h('button', { type: 'button', class: 'plain', text: 'Clear chat', onclick: () => clearChat() });
+    const clearButton = h('button', { type: 'button', class: 'plain', text: 'New chat', onclick: () => clearChat() });
     const log = h('div', { class: 'log', role: 'log', 'aria-live': 'polite', tabindex: '0' });
     const input = h('textarea', {
-        'aria-label': 'Message', placeholder: 'Ask a question',
+        'aria-label': 'Message', placeholder: 'Ask a question', rows: '1',
+        oninput: () => fitInput(),
         onkeydown: (ev) => {
             /* Enter also confirms an IME composition, which is not a send */
             if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
@@ -713,23 +877,34 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
     const sendButton = h('button', {
         type: 'button', class: 'go', text: 'Send', onclick: () => (busy ? stop() : send()),
     });
+    /* until the first question of a conversation; the token count follows */
+    const hint = h('p', { class: 'hint', text: 'Enter sends · Shift+Enter: new line' });
     const footer = h('footer', { 'aria-label': 'Token usage' });
     const chatView = h('div', { class: 'view', hidden: true },
-        h('div', { class: 'bar' }, h('div', {}, modelSelect, modelInput), refreshButton, clearButton),
+        h('div', { class: 'bar' }, h('div', {}, modelSelect, modelInput), clearButton),
         log,
-        h('div', { class: 'compose' }, input, sendButton),
+        h('div', { class: 'compose' }, h('span', { class: 'prompt', 'aria-hidden': 'true', text: '›' }),
+            input, sendButton),
+        hint,
         footer);
 
     const panel = h('section', {
         class: `panel ${side}`, role: 'dialog', 'aria-label': cfg.title, hidden: true,
         onkeydown: (ev) => {
-            if (ev.key === 'Escape' && !ev.isComposing) closePanel();
+            if (ev.key !== 'Escape' || ev.isComposing) return;
+            if (menu.hidden) closePanel();
+            else closeMenu(true);
         },
     },
-    h('header', {}, h('h2', { text: cfg.title }), forgetButton, closeButton),
+    h('header', {}, h('h2', {}, glyph(), cfg.title), more, closeButton),
     keyView, loadingView, chatView);
 
     root.append(launcher, panel);
+
+    /* a press anywhere but the menu and its button closes the menu */
+    document.addEventListener('pointerdown', (ev) => {
+        if (!menu.hidden && !ev.composedPath().includes(more)) closeMenu(false);
+    });
 
     /* ---------- state ---------- */
 
@@ -747,10 +922,36 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
 
     function show(view) {
         for (const v of [keyView, loadingView, chatView]) v.hidden = v !== view;
-        forgetButton.hidden = view === keyView;
+        /* both items need a key; a refresh while the list first loads would
+         * strand the loading screen */
+        menuButton.hidden = view === keyView;
+        refreshButton.hidden = view !== chatView;
+        if (view === keyView) closeMenu(false);
         if (panel.hidden) return;
         if (view === keyView) keyInput.focus();
-        else if (view === chatView) input.focus();
+        else if (view === chatView) {
+            fitInput();
+            input.focus();
+        }
+    }
+
+    function openMenu() {
+        menu.hidden = false;
+        menuButton.setAttribute('aria-expanded', 'true');
+    }
+
+    function closeMenu(refocus) {
+        if (menu.hidden) return;
+        menu.hidden = true;
+        menuButton.setAttribute('aria-expanded', 'false');
+        if (refocus) menuButton.focus();
+    }
+
+    /* The message box grows with what is typed, up to its CSS max-height.
+     * Hidden, it has no height to measure: it falls back to its one row. */
+    function fitInput() {
+        input.style.height = 'auto';
+        input.style.height = input.scrollHeight ? `${input.scrollHeight}px` : '';
     }
 
     function openPanel() {
@@ -767,6 +968,7 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
     }
 
     function closePanel() {
+        closeMenu(false);
         panel.hidden = true;
         launcher.hidden = false;
         launcher.setAttribute('aria-expanded', 'false');
@@ -845,7 +1047,7 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
                 useManual();
                 enterChat();
                 addNote(`${readable(err)} The model list could not be loaded: type a model ID above, `
-                    + 'or refresh to try again.', true);
+                    + 'or try again with Refresh models in the ⋯ menu.', true);
             }
         }
     }
@@ -908,7 +1110,11 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
         return node;
     }
 
-    const addBubble = (role, text) => append(h('div', { class: `msg ${role}`, text }));
+    /* the speaker's label is CSS generated from data-who: a message stays a
+     * single text node */
+    const addBubble = (role, text) => append(h('div', {
+        class: `msg ${role}`, 'data-who': role === 'user' ? 'you' : provider.assistantLabel.toLowerCase(), text,
+    }));
 
     const addNote = (text, isError) => append(
         h('p', { class: isError ? 'note error' : 'note', role: isError ? 'alert' : null, text }));
@@ -942,6 +1148,7 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
         system = null;
         for (const k of Object.keys(spent)) spent[k] = 0;
         footer.textContent = '';
+        hint.hidden = false;
         log.replaceChildren();
         if (key && cfg.greeting) addBubble('assistant', cfg.greeting);
     }
@@ -1031,6 +1238,7 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
     function setBusy(controller) {
         busy = controller;
         sendButton.textContent = busy ? 'Stop' : 'Send';
+        sendButton.classList.toggle('stop', Boolean(busy));
         for (const control of [modelSelect, modelInput, refreshButton]) control.disabled = Boolean(busy);
         log.setAttribute('aria-busy', String(Boolean(busy)));
     }
@@ -1050,6 +1258,8 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
         const controller = new AbortController();
         setBusy(controller);
         input.value = '';
+        fitInput();
+        hint.hidden = true;
         await runTurn(question, model, controller);
     }
 
@@ -1063,7 +1273,7 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
         let bubble = null;
 
         const wait = () => {
-            waiting = append(h('p', { class: 'note', role: 'status', text: 'Thinking…' }));
+            waiting = append(h('p', { class: 'note thinking', role: 'status', text: 'Thinking…' }));
         };
         const arrived = () => {
             if (waiting) waiting.remove();
@@ -1077,7 +1287,10 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
         const drop = (message, isError) => {
             for (const node of shown) node.classList.add('failed');
             addNote(message, isError);
-            if (!input.value) input.value = question;
+            if (!input.value) {
+                input.value = question;
+                fitInput();
+            }
         };
 
         try {
@@ -1158,7 +1371,7 @@ footer { padding: 0 .9rem .6rem; font-size: .8em; color: var(--cc-muted); }
                     : [provider.userMessage(question), provider.assistantText(answerText())];
                 turns.push({ question, answer: answerText(), messages });
                 if (outcome === 'length') addNote('The reply was cut off at its length limit.', false);
-                if (outcome === 'context') addNote('The reply was cut off: the conversation is too long for this model. Clear the chat to go on.', false);
+                if (outcome === 'context') addNote('The reply was cut off: the conversation is too long for this model. Start a new chat to go on.', false);
             }
         } catch (err) {
             arrived();

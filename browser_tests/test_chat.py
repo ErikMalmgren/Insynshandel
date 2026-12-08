@@ -121,7 +121,7 @@ def test_stale_choice_falls_back(chat, page):
 def test_refresh_models(chat, api, page):
     chat.start()
     api.models = [model("m-brand-new", "Brand New", "haiku"), *MODELS]
-    page.get_by_role("button", name="Refresh models").click()
+    chat.menu("Refresh models")
     expect(chat.model.locator("option")).to_have_count(6)
     assert len(api.model_calls) == 2
 
@@ -268,7 +268,7 @@ def test_refusal_is_noted_and_dropped(chat, api):
 
 def test_clear_chat(chat, api, page):
     chat.start().ask("one")
-    page.get_by_role("button", name="Clear chat").click()
+    page.get_by_role("button", name="New chat").click()
     expect(chat.log.locator(".msg")).to_have_count(0)
     chat.ask("two")
     assert len(api.requests[1]["messages"]) == 1
@@ -413,7 +413,7 @@ def test_clear_while_streaming(chat, api, page):
     api.replies = ["hang", stream("fresh")]
     chat.start().send("Hi")
     expect(chat.notes).to_have_text("Thinking…")
-    page.get_by_role("button", name="Clear chat").click()
+    page.get_by_role("button", name="New chat").click()
     chat.idle()
     expect(chat.log.locator("*")).to_have_count(0)
     chat.ask("new")
@@ -456,7 +456,7 @@ def test_remember_me_expires(chat, page, age_days, kept):
 
 def test_forget_key(chat, page, api):
     chat.start(remember=True).ask("secret question")
-    page.get_by_role("button", name="Forget key").click()
+    chat.menu("Forget key")
     expect(chat.key_input).to_be_visible()
     expect(chat.key_input).to_have_value("")
     everything = json.dumps([chat.storage("localStorage"), chat.storage("sessionStorage")])
@@ -466,7 +466,7 @@ def test_forget_key(chat, page, api):
 
 def test_a_new_key_reloads_the_models(chat, page, api):
     chat.start()
-    page.get_by_role("button", name="Forget key").click()
+    chat.menu("Forget key")
     chat.enter_key("sk-ant-another")
     expect(chat.input).to_be_visible()
     assert [h["x-api-key"] for h in api.model_headers] == [KEY, "sk-ant-another"]
@@ -563,3 +563,84 @@ def test_position(chat, page, position, side):
     box = page.locator("#claude-chat .launcher").bounding_box()
     middle = page.viewport_size["width"] / 2
     assert (box["x"] > middle) == (side == "right")
+
+
+# ── look and feel ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("context_args", [{"color_scheme": "dark"}, {"color_scheme": "light"}])
+def test_panel_stands_apart_from_the_page(chat, page, context_args):
+    chat.start()
+    page_bg = page.evaluate("getComputedStyle(document.body).backgroundColor")
+    panel = chat.panel.evaluate("""n => {
+        const s = getComputedStyle(n);
+        return [s.backgroundColor, s.borderLeftColor, s.boxShadow];
+    }""")
+    background, edge, shadow = panel
+    assert background != page_bg
+    assert edge not in (background, page_bg)
+    assert shadow != "none"
+
+
+def test_transcript_labels_are_generated(chat, api, page):
+    chat.start().ask("Hello")
+    expect(page.locator("#claude-chat .msg.user")).to_have_attribute("data-who", "you")
+    expect(chat.replies).to_have_attribute("data-who", "claude")
+    label = chat.replies.evaluate("n => getComputedStyle(n, '::before').content")
+    assert label == '"claude ›"'
+    assert page.locator("#claude-chat .msg *").count() == 0
+
+
+def test_menu_escape_and_outside_click(chat, page):
+    chat.start()
+    more = page.get_by_role("button", name="More options")
+    forget = page.get_by_role("button", name="Forget key")
+    expect(forget).to_be_hidden()
+    more.click()
+    expect(more).to_have_attribute("aria-expanded", "true")
+    expect(forget).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(forget).to_be_hidden()
+    expect(more).to_be_focused()
+    expect(chat.panel).to_be_visible()          # the first Escape is the menu's
+    more.click()
+    chat.log.click()
+    expect(forget).to_be_hidden()
+    expect(more).to_have_attribute("aria-expanded", "false")
+
+
+def test_no_menu_on_the_key_screen(chat, page):
+    chat.goto().open()
+    expect(chat.key_input).to_be_visible()
+    expect(page.get_by_role("button", name="More options")).to_be_hidden()
+
+
+def test_message_box_grows_and_shrinks(chat):
+    chat.start()
+    one = chat.input.evaluate("n => n.offsetHeight")
+    chat.input.fill("a\nb\nc")
+    grown = chat.input.evaluate("n => n.offsetHeight")
+    assert grown > one * 2
+    chat.input.press("Enter")
+    chat.idle()
+    expect(chat.input).to_have_value("")
+    assert chat.input.evaluate("n => n.offsetHeight") == one
+
+
+def test_hint_until_the_first_question(chat, page):
+    chat.start()
+    hint = page.locator("#claude-chat .hint")
+    expect(hint).to_be_visible()
+    chat.ask("Hello")
+    expect(hint).to_be_hidden()
+    page.get_by_role("button", name="New chat").click()
+    expect(hint).to_be_visible()
+
+
+def test_stop_button_looks_different(chat, api):
+    api.replies = ["hang"]
+    chat.start().send("Hi")
+    expect(chat.stop_button).to_have_class(re.compile(r"\bstop\b"))
+    chat.stop_button.click()
+    chat.idle()
+    expect(chat.send_button).not_to_have_class(re.compile(r"\bstop\b"))

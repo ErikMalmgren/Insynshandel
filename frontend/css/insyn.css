@@ -28,6 +28,15 @@
      * have to read. Every foreground stays above 4.5:1 on this one. */
     --hover:        #161b22;
 
+    /* Anything that floats over the page: the chat panel and its launcher.
+     * No grey border shows on the dark page (the best is under 2:1), so the
+     * edge is the accent mixed half into --raised: >= 3:1 against both --bg
+     * and --raised. The shadow is darker than the page, or it would not show.
+     * Every foreground stays above 4.5:1 on --raised. */
+    --raised:       #161b22;
+    --frame:        #4a8154;
+    --shadow:       #010409;
+
     --col:      72ch;
     --step:     1.6rem;
 }
@@ -44,6 +53,9 @@
         --focus:        #bc4c00;
         --err:          #cf222e;
         --hover:        #f6f8fa;
+        --raised:       #f6f8fa;
+        --frame:        #46975e;
+        --shadow:       rgb(31 35 40 / 20%);
     }
 }
 
@@ -311,8 +323,9 @@ code {
  *
  * Everything below is new for insyn. Nothing above this line differs from
  * terminal.css except .wrap-wide, the .kv column width, .page-title — insyn
- * dropped the prompt headings and the cursor line — and .nav, which sits at
- * the top here rather than the foot.
+ * dropped the prompt headings and the cursor line — .nav, which sits at
+ * the top here rather than the foot, and the --raised, --frame and --shadow
+ * tokens, which only the chat widget uses.
  */
 
 /* ---------- status lines ----------
@@ -908,6 +921,9 @@ tr[data-counted="0"] td {
         --rule: #999999;
         --err: #000000;
         --hover: #ffffff;
+        --raised: #ffffff;
+        --frame: #999999;
+        --shadow: transparent;
     }
 
     body {
