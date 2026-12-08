@@ -107,6 +107,19 @@ visitor asks.
 - `frontend/chat-context.md` is the site description and data dictionary sent
   with each conversation. Update it when the rules or the JSON change.
 
+Under **Context & instructions** in the chat's ⋯ menu, visitors choose what
+goes with their questions. They can turn off groups of lookups (`toolGroups` in
+`chat-tools.js`), or `##` sections of `chat-context.md`; the sections named in
+`lockedSections` in `chat-config.js` always go. They can also stop the page
+they have open from being sent, and add instructions of their own. The site's
+system prompt always comes first. Settings stay in the visitor's browser, and a
+conversation keeps the settings it started with: saving in the middle of one
+starts a new one. The page summary comes from `pageContext` in `chat-tools.js`,
+which reads the address at the moment of asking. It goes along with a question
+only when it differs from the last one sent, so a changed filter is picked up.
+Renaming a locked heading means updating `lockedSections` as well;
+`browser_tests/test_settings.py` fails if you forget.
+
 Each page carries a Content-Security-Policy `<meta>` tag that allows scripts
 from this origin and connections to this origin and the API only, so an inline
 script or a third-party one will not run.

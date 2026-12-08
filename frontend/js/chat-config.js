@@ -36,6 +36,11 @@ window.ClaudeChatConfig = {
     contextUrl: '/chat-context.md?v=2',
     timeZone: 'Europe/Stockholm',
 
+    /* Sections of chat-context.md the visitor may not turn off, by heading:
+     * lower case, with dashes for anything else. Rename one with its heading. */
+    lockedSections: ['what-the-site-is', 'data-dictionary', 'what-the-chat-can-and-cannot-do'],
+    maxInstructions: 2000,
+
     preferredLine: 'haiku',
     allowedLines: ['haiku', 'sonnet', 'opus'],
 
@@ -57,5 +62,7 @@ window.ClaudeChatConfig = {
         'To answer, Claude can look up this site\'s public data. The matching rows go '
         + 'to Anthropic with your question. This site\'s host sees which data files your browser '
         + 'fetches, as it does when you browse.',
+        'A summary of the page you have open goes with your question too. You can turn that off, '
+        + 'and choose what else is sent, under Context & instructions in the ⋯ menu.',
     ],
 };

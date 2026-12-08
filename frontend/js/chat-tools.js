@@ -1,9 +1,11 @@
 /* chat-tools.js — the lookups the chat may make, over the site's own JSON.
  *
- * Adds `tools` to window.ClaudeChatConfig; claude-chat.js offers them to the
- * model and runs the ones it calls. Every tool reads a file the site already
- * publishes, through insyn.js, so a file is fetched once per page. None of
- * them takes a URL or a path.
+ * Adds `tools`, `toolGroups` and `pageContext` to window.ClaudeChatConfig;
+ * claude-chat.js offers the tools to the model and runs the ones it calls,
+ * lets the visitor turn the groups off, and sends what pageContext says the
+ * visitor has open. Every tool reads a file the site already publishes,
+ * through insyn.js, so a file is fetched once per page. None of them takes a
+ * URL or a path.
  *
  * Totals are added up here, over every matching row, before the list is cut
  * to size: the model is never asked to do arithmetic, and a truncated list
@@ -151,6 +153,7 @@
 
     const findCompany = {
         name: 'find_company',
+        group: 'company',
         description: 'Find companies by name or ticker and get their LEI, which the other company tools need. '
             + 'Searches the current display name and ticker only, not former names. Returns up to 10 matches, best first.',
         input_schema: object({
@@ -186,6 +189,7 @@
 
     const companyTotals = {
         name: 'get_company_totals',
+        group: 'company',
         description: 'One company\'s insider totals for the preset periods (7d, 30d, 90d, 365d, ytd, all), with market '
             + 'cap. A period that is missing had no counted transactions. For other dates, or the transactions '
             + 'themselves, use get_company_transactions.',
@@ -219,6 +223,7 @@
 
     const companyTransactions = {
         name: 'get_company_transactions',
+        group: 'company',
         description: 'One company\'s insider transactions over any dates since 2016-07-01, newest first, with totals '
             + 'over all of them.',
         input_schema: object({ lei: LEI, from: FROM, to: TO, counted_only: COUNTED }, ['lei']),
@@ -261,6 +266,7 @@
 
     const leaderboard = {
         name: 'get_leaderboard',
+        group: 'leaderboard',
         description: 'The site\'s leaderboard for the last 30 days: companies ranked by insider trading, counted rows '
             + 'only. For any other dates use search_transactions with group_by "company".',
         input_schema: object({
@@ -307,6 +313,7 @@
 
     const searchTransactions = {
         name: 'search_transactions',
+        group: 'search',
         description: `Transactions across all companies, over at most ${MAX_DAYS} days, newest first, or ranked per company `
             + 'with group_by. Totals cover every match. For one company use get_company_transactions, which has no '
             + 'limit on the dates.',
@@ -415,4 +422,140 @@
     };
 
     config.tools = [findCompany, companyTotals, companyTransactions, leaderboard, searchTransactions];
+
+    /* The company tools go together: the other two need find_company's LEI. */
+    config.toolGroups = [
+        { id: 'company', label: 'Company lookups', description: 'find a company, its totals and its transactions' },
+        { id: 'leaderboard', label: 'Leaderboard', description: 'the last 30 days' },
+        { id: 'search', label: 'Search across all companies', description: `up to ${MAX_DAYS} days at a time` },
+    ];
+
+    /* ---------- the page the visitor has open ----------
+     *
+     * Read from the address at the moment of asking, so a filter changed
+     * since the last question is seen. Everything in it came from the
+     * address bar, which a shared link sets, so only known values are named
+     * and free text is cut short.
+     */
+
+    const PRESETS = {
+        '7d': 'the last 7 days', '30d': 'the last 30 days', '90d': 'the last 90 days',
+        '365d': 'the last 365 days', all: 'all time',
+    };
+    const SORTS = {
+        name: 'company', net: 'net value', pct: 'net as % of market cap', buyers: 'insiders',
+        delta: 'price change', latest: 'latest transaction', buy: 'bought', sell: 'sold',
+        tx: 'transaction count', mcap: 'market cap',
+    };
+    const SUSPECTS = { implausible_unit_price: 'implausible price', outlier: 'outlier' };
+    const isDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
+
+    /* the pages' own rule: dates win over a preset; an unknown preset is the default */
+    function period(q) {
+        if (isDay(q.get('from')) || isDay(q.get('to'))) {
+            return `${isDay(q.get('from')) ? q.get('from') : 'the first date'} to `
+                + `${isDay(q.get('to')) ? q.get('to') : 'the latest date'}`;
+        }
+        const p = Object.hasOwn(PRESETS, q.get('p')) ? q.get('p') : '30d';
+        return `${PRESETS[p]}${p === '30d' ? ' (the default)' : ''}`;
+    }
+
+    /* A repeated parameter, as the page reads it: names it does not know
+     * are dropped, and present with none left means none was picked. */
+    function picked(q, key, known) {
+        if (!q.has(key)) return null;
+        const names = known.filter((n) => q.getAll(key).includes(n));
+        return names.length ? names.join(', ') : 'none';
+    }
+
+    /* the lists the page checks its address against; it has fetched them already */
+    async function siteLists(q, keys, file) {
+        if (!keys.some((k) => q.has(k))) return null;
+        const { url, getJSON } = await site();
+        return getJSON(url[file]());
+    }
+
+    const quoted = (s) => `"${tidy(s).replace(/"/g, "'")}"`;
+
+    async function leaderboardPage(q) {
+        const meta = await siteLists(q, ['n', 'i', 'r'], 'factsMeta');
+        const types = meta && picked(q, 'n', meta.natures.map((n) => n.name));
+        const instruments = meta && picked(q, 'i', meta.instruments.map((i) => (i && i.name) || '(blank)'));
+        const roles = meta && picked(q, 'r', meta.position_groups);
+        const sort = Object.hasOwn(SORTS, q.get('s')) ? SORTS[q.get('s')] : SORTS.net;
+        const ascending = q.get('d') === 'asc';
+        const lines = [
+            'The visitor has the leaderboard open: companies ranked by insider trading.',
+            `- period: ${period(q)}`,
+            `- transaction types: ${types || 'Förvärv and Avyttring (the default)'}`,
+            `- instrument types: ${instruments || 'all'}`,
+            `- roles: ${roles || 'all'}`,
+            `- sorted by: ${sort}, ${ascending ? 'smallest' : 'largest'} first`,
+        ];
+        if (q.get('q')) lines.push(`- name filter: ${quoted(q.get('q'))}`);
+        if (instruments || roles) {
+            lines.push('The lookups cannot filter by instrument type or role, so they cannot reproduce this view exactly.');
+        }
+        const p = period(q);
+        return { label: `the leaderboard, ${p.replace(' (the default)', '')}`, text: lines.join('\n') };
+    }
+
+    async function transactionsPage(q) {
+        const n = q.get('n') || '';
+        const index = n && n !== '+' ? await siteLists(q, ['n'], 'txIndex') : null;
+        const known = index && index.natures.some((x) => x.name === n);
+        const types = n === '+' ? 'Förvärv and Avyttring, the counted types' : known ? n : 'all';
+        const min = /^\d+(\.\d+)?$/.test(q.get('min') || '') ? q.get('min') : '';
+        const lines = [
+            'The visitor has the list of every filed transaction open.',
+            `- period: ${period(q)}`,
+            `- transaction types: ${types}`,
+            `- rows: ${q.get('c') === '1' ? 'counted rows only' : 'counted and not counted'}`,
+            `- sorted by: ${q.get('s') === 'pub' ? 'date published' : 'transaction date'}, newest first`,
+        ];
+        if (min) lines.push(`- worth at least: ${min} SEK`);
+        if (q.get('q')) lines.push(`- search text: ${quoted(q.get('q'))}`);
+        return { label: `the transaction list, ${period(q).replace(' (the default)', '')}`, text: lines.join('\n') };
+    }
+
+    function excludedPage(q) {
+        const r = Object.hasOwn(SUSPECTS, q.get('r')) ? SUSPECTS[q.get('r')] : 'all';
+        const lines = [
+            'The visitor has the "not counted" page open: excluded rows counted by reason, and the rows '
+                + 'whose value is not believed.',
+            `- rows whose value is not believed, showing: ${r}`,
+        ];
+        if (q.get('q')) lines.push(`- filter: ${quoted(q.get('q'))}`);
+        return { label: 'the page of rows not counted', text: lines.join('\n') };
+    }
+
+    async function companyPage(q) {
+        if (!q.get('lei')) {
+            return { label: 'the company index', text: 'The visitor has the company index open: a searchable list of every company.' };
+        }
+        const code = lei(q.get('lei'));
+        const totals = await companyTotals.run({ lei: code });
+        return {
+            label: `the company page for ${totals.content.name}`,
+            text: 'The visitor has this company\'s page open. Its totals, as get_company_totals returns them; '
+                + 'the page also lists its transactions.\n' + JSON.stringify(totals.content),
+        };
+    }
+
+    config.pageContext = async () => {
+        const q = new URLSearchParams(window.location.search);
+        switch (window.location.pathname) {
+        case '/':
+        case '/index.html':
+            return leaderboardPage(q);
+        case '/transactions.html':
+            return transactionsPage(q);
+        case '/excluded.html':
+            return excludedPage(q);
+        case '/company.html':
+            return companyPage(q);
+        default:
+            return null;
+        }
+    };
 }());
