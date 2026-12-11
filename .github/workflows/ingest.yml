@@ -8,7 +8,8 @@
 #   Clock: the Cloudflare Worker `insyn-scheduler` (Europe/Stockholm time)
 #   dispatches this workflow with `mode`:
 #     tick    — every 15 min, Mon–Fri 06:00–20:59. Stops after the fetch when
-#               nothing changed: no build, no re-upload, no deploy.
+#               neither FI's insider list nor its short-selling register
+#               changed: no build, no re-upload, no deploy.
 #     nightly — 03:07 daily. Heals gaps + 90-day re-scan, always publishes.
 #     full    — default for a manual run; push runs behave the same. Always
 #               publishes — the aggregate windows slide with the date, and a
@@ -133,27 +134,46 @@ jobs:
           INSYN_HTTP_MAX_RETRIES: ${{ inputs.mode == 'tick' && '1' || '' }}
         run: uv run insyn ingest recent --days "$RECENT_DAYS"
 
+      # 3b. FI's short-selling register, every mode: one ~600 KB .ods. Says
+      #     `shorts_changed` when a company's figure or position date differs
+      #     from the last published snapshot, so a tick publishes on new
+      #     shorts too. Build below skips its own fetch (--no-shorts).
+      #     Never fails the run, nightly included: on an error the previous
+      #     snapshot stays, and the site shows it as not available once it is
+      #     over a week old (doctor SKIPs, as for a degraded market-cap
+      #     provider). Same fast-fail settings as the fetch above on a tick.
+      - name: Short-selling register
+        id: shorts
+        continue-on-error: true
+        env:
+          INSYN_REQUEST_TIMEOUT_S: ${{ inputs.mode == 'tick' && '30' || '' }}
+          INSYN_HTTP_MAX_RETRIES: ${{ inputs.mode == 'tick' && '1' || '' }}
+        run: uv run insyn refdata shorts
+
       # Everything below is gated on this. A quiet tick's only DB writes are
-      # fetch bookkeeping, and the next tick re-fetches the same days anyway,
-      # so dropping them by not re-uploading loses nothing.
+      # fetch bookkeeping and an unchanged short snapshot, and the next tick
+      # re-fetches both anyway, so dropping them by not re-uploading loses
+      # nothing.
       - name: Decide whether to publish
         id: decide
         env:
           CHANGED: ${{ steps.ingest.outputs.changed }}
+          SHORTS_CHANGED: ${{ steps.shorts.outputs.shorts_changed }}
         run: |
-          if [ "$FULL_RUN" = "true" ] || [ "$CHANGED" = "true" ]; then
+          if [ "$FULL_RUN" = "true" ] || [ "$CHANGED" = "true" ] || [ "$SHORTS_CHANGED" = "true" ]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
             echo "publish=false" >> "$GITHUB_OUTPUT"
-            echo "no new or revised rows — skipping build, persist and deploy"
+            echo "no new or revised rows and no new short interest — skipping build, persist and deploy"
           fi
 
       # 4. Rebuild — normalize → refdata → aggregate, in that order.
       #    FIGI/market-caps run here; --no-marketcaps if Yahoo is too flaky
       #    in CI (the site then serves `verification: "unverifiable"`).
+      #    --no-shorts: step 3b already took today's snapshot.
       - name: Build
         if: steps.decide.outputs.publish == 'true'
-        run: uv run insyn build
+        run: uv run insyn build --no-shorts
 
       # 5. Export the static JSON.
       - name: Export static

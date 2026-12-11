@@ -254,9 +254,11 @@ GitHub Pages.
   (`ingest gaps` plus a 90-day re-scan). Each run restores the database from
   the `db-latest` release, then runs `build`, `export-static` and `doctor`. It
   then re-uploads the database and deploys the site to Pages. A failing
-  `doctor` stops the deploy. A daytime run whose fetch found no new or revised
-  rows stops after the fetch. Nightly runs, manual runs and pushes to `main`
-  that touch `frontend/`, `src/` or `data/seed/` always publish.
+  `doctor` stops the deploy. Every run also reads FI's short-selling register
+  (`refdata shorts`). A daytime run stops after these fetches when they found
+  no new or revised rows and no company's short figure changed. Nightly runs,
+  manual runs and pushes to `main` that touch `frontend/`, `src/` or
+  `data/seed/` always publish.
 
 To set it up on a fork, set **Settings → Pages → Source** to *GitHub Actions*
 and configure the custom domain there. Add `OPENFIGI_API_KEY` as a repository

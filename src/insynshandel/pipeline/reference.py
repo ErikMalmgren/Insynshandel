@@ -542,6 +542,9 @@ class ShortSummary:
     ok: bool = True
     issuers: int = 0       # rows in FI's file
     matched: int = 0       # of those, LEIs we have a company for (aliases folded)
+    # the figures differ from the newest stored snapshot (or there is none):
+    # ingest.yml publishes a tick on this even when no insider row changed
+    changed: bool = False
     error: str | None = None
 
 
@@ -553,16 +556,30 @@ def short_interest(
     A same-day re-fetch replaces that day's snapshot. A network or format error
     writes nothing and keeps the previous snapshot: the read layer then stops
     shipping it once it is older than ``config.SHORT_MAX_AGE_DAYS``.
+
+    ``changed`` compares what the site ships — each LEI's percentage and
+    position date — with the newest stored snapshot, whatever day it is from.
+    The same list on a later day is unchanged; the issuer's name is ignored.
     """
     s = ShortSummary()
     try:
         rows = fi_short.parse_aggregate((fetch or fi_short.fetch_aggregate)())
     except Exception as exc:  # noqa: BLE001 — refdata never blocks the build
         log.warning("short interest fetch failed: %s", exc)
-        return ShortSummary(ok=False, error=f"{type(exc).__name__}: {exc}")
+        cause = f" ({type(exc.__cause__).__name__}: {exc.__cause__})" if exc.__cause__ else ""
+        return ShortSummary(ok=False, error=f"{type(exc).__name__}: {exc}{cause}")
 
     day = config.today().isoformat()
+    # FI could list one LEI twice; the later row wins, as in the INSERT below
+    new = {r.lei: (r.short_pct, r.position_date) for r in rows}
     with immediate(conn):
+        last = conn.execute("SELECT MAX(fetched_on) FROM short_fetch").fetchone()[0]
+        old = {
+            lei: (pct, pos) for lei, pct, pos in conn.execute(
+                "SELECT lei, short_pct, position_date FROM short_interest WHERE fetched_on = ?",
+                (last,))
+        }
+        s.changed = last is None or new != old
         conn.execute("DELETE FROM short_interest WHERE fetched_on = ?", (day,))
         conn.execute(
             "INSERT INTO short_fetch (fetched_on, fetched_at, n_rows) VALUES (?,?,?) "
@@ -570,7 +587,6 @@ def short_interest(
             "n_rows=excluded.n_rows",
             (day, config.now_local_iso(), len(rows)),
         )
-        # FI could list one LEI twice; the later row wins rather than failing
         conn.executemany(
             "INSERT OR REPLACE INTO short_interest "
             "(lei, fetched_on, issuer_name, short_pct, position_date) VALUES (?,?,?,?,?)",

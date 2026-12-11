@@ -9,6 +9,7 @@ from insynshandel.cli import (
     _figi_progress,
     _fx_progress,
     _github_output,
+    _github_warning,
     _marketcap_progress,
     _Progress,
 )
@@ -78,3 +79,14 @@ def test_github_output_appends_only_inside_a_workflow(tmp_path, monkeypatch):
     out.write_text("earlier=1\n")
     _github_output("changed", "false")
     assert out.read_text() == "earlier=1\nchanged=false\n"
+
+
+def test_github_warning_is_an_escaped_annotation_only_inside_actions(capsys, monkeypatch):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    _github_warning("t", "x")
+    assert capsys.readouterr().out == ""
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    _github_warning("short-selling register", "403 from FI\n100% blocked")
+    assert capsys.readouterr().out == (
+        "::warning title=short-selling register::403 from FI%0A100%25 blocked\n")

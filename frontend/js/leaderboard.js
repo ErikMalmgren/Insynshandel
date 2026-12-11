@@ -33,9 +33,9 @@ const PRESETS = [
 const DEFAULT_PRESET = '30d';
 
 /* Display order, most telling first: how much and how much of the company,
- * then how many insiders, then how the price has moved since, then when. The
- * money behind net (bought, sold), the row count and the market cap are
- * context. `opt` comes off below 46rem: a phone shows
+ * then how many insiders, then how the price has moved since and how much of
+ * the company is shorted today, then when. The money behind net (bought,
+ * sold), the row count and the market cap are context. `opt` comes off below 46rem: a phone shows
  * company · net · % mcap · insiders, which fits without scrolling. */
 const COLUMNS = [
     { key: 'name',   label: 'company',  kind: 'company', cls: 'col-name' },
@@ -47,15 +47,15 @@ const COLUMNS = [
     { key: 'delta',  label: 'Δ price',  kind: 'delta', cls: 'opt',
       title: "today's share price against the average price insiders paid in this "
         + 'range, on the share class the price is quoted for' },
+    { key: 'short',  label: 'short',    kind: 'short', cls: 'opt',
+      title: "today's short interest: the share of the company shorted, FI's sum of "
+        + 'positions above 0.1 % — not as of the range' },
     { key: 'latest', label: 'latest',   kind: 'date',  cls: 'opt',
       title: 'the newest matching transaction' },
     { key: 'buy',    label: 'bought',   kind: 'money', cls: 'opt' },
     { key: 'sell',   label: 'sold',     kind: 'money', cls: 'opt' },
     { key: 'tx',     label: 'tx',       kind: 'int',   cls: 'opt' },
     { key: 'mcap',   label: 'mcap',     kind: 'mcap',  cls: 'opt' },
-    { key: 'short',  label: 'short',    kind: 'short', cls: 'opt',
-      title: "today's short interest: the share of the company shorted, FI's sum of "
-        + 'positions above 0.1 % — not as of the range' },
 ];
 
 /* The price change compares an average of filed prices with today's quote,

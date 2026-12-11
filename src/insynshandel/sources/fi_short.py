@@ -21,6 +21,7 @@ import io
 import re
 import time
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from xml.etree import ElementTree as ET
 
@@ -105,26 +106,48 @@ def parse_aggregate(data: bytes) -> list[ShortRow]:
     return out
 
 
-def fetch_aggregate(session: requests.Session | None = None) -> bytes:
-    """One GET for the aggregate file. Retries 5xx and connection errors."""
+# Some of the web servers behind www.fi.se answer this URL with 404 "Resursen
+# hittades inte" while the others serve the file. Measured 2026-12-11: 4 of 16
+# requests, no affinity cookie, so each new connection is a fresh draw. A 404
+# is answered at once, so it gets its own budget of quick tries, each on a new
+# connection; HTTP_MAX_RETRIES stays the budget for hangs and 5xx.
+NOT_FOUND_TRIES = 6
+NOT_FOUND_PAUSE_S = 1.0
+
+
+def fetch_aggregate(session: requests.Session | None = None, *,
+                    sleep: Callable[[float], None] = time.sleep) -> bytes:
+    """GET the aggregate file. Retries 5xx and connection errors with backoff,
+    and a 404 quickly, up to ``NOT_FOUND_TRIES`` times in all."""
     s = session or requests.Session()
     s.headers["User-Agent"] = config.USER_AGENT
+    s.headers["Connection"] = "close"     # a retry must be free to reach another server
     backoff = 3.0
+    errors = not_found = 0
     last_exc: Exception | None = None
-    for attempt in range(config.HTTP_MAX_RETRIES + 1):
+    while True:
         try:
             resp = s.get(config.FI_SHORT_AGGREGATE_URL, timeout=config.REQUEST_TIMEOUT_S)
-            if resp.status_code >= 500:
-                last_exc = requests.HTTPError(f"{resp.status_code} from FI")
-            else:
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            last_exc = exc
+        else:
+            if resp.status_code == 404:
+                not_found += 1
+                if not_found >= NOT_FOUND_TRIES:
+                    raise RuntimeError(
+                        f"FI answered 404 on {not_found} tries in a row "
+                        "(some of its servers lack the file)")
+                sleep(NOT_FOUND_PAUSE_S)
+                continue
+            if resp.status_code < 500:
                 resp.raise_for_status()
                 ctype = resp.headers.get("Content-Type", "")
                 if "opendocument.spreadsheet" not in ctype:
                     raise FormatChangedError(f"expected an .ods, got {ctype!r}")
                 return resp.content
-        except (requests.ConnectionError, requests.Timeout) as exc:
-            last_exc = exc
-        if attempt < config.HTTP_MAX_RETRIES:
-            time.sleep(backoff)
-            backoff *= 2
-    raise RuntimeError("FI short-selling aggregate fetch failed") from last_exc
+            last_exc = requests.HTTPError(f"{resp.status_code} from FI")
+        errors += 1
+        if errors > config.HTTP_MAX_RETRIES:
+            raise RuntimeError("FI short-selling aggregate fetch failed") from last_exc
+        sleep(backoff)
+        backoff *= 2

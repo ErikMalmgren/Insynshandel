@@ -149,12 +149,22 @@ def _print_summary(s: ingest.IngestSummary) -> None:
 
 def _github_output(key: str, value: str) -> None:
     """Append ``key=value`` to ``$GITHUB_OUTPUT`` when running as a workflow
-    step; a no-op anywhere else. ingest.yml reads ``changed`` to skip build →
-    deploy on a quiet tick."""
+    step; a no-op anywhere else. ingest.yml reads ``changed`` (ingest recent)
+    and ``shorts_changed`` (refdata shorts) to skip build → deploy on a quiet
+    tick."""
     path = os.environ.get("GITHUB_OUTPUT")
     if path:
         with open(path, "a", encoding="utf-8") as f:
             f.write(f"{key}={value}\n")
+
+
+def _github_warning(title: str, message: str) -> None:
+    """A warning annotation on the workflow run, so the reason shows on the
+    run's page (and in its public annotations API) without opening the log.
+    A no-op outside GitHub Actions."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        esc = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::warning title={title}::{esc}", flush=True)
 
 
 def _cmd_db(args: argparse.Namespace) -> int:
@@ -338,6 +348,10 @@ def _cmd_refdata(args: argparse.Namespace) -> int:
         elif step == "shorts":
             ss = reference.short_interest(conn)
             print(f"refdata shorts: {_shorts_line(ss)}")
+            # false on a failed fetch: the previous snapshot is still the one shipped
+            _github_output("shorts_changed", "true" if ss.changed else "false")
+            if not ss.ok:
+                _github_warning("short-selling register", f"fetch failed: {ss.error}")
             rc |= 0 if ss.ok else 1
     return rc
 
@@ -345,7 +359,8 @@ def _cmd_refdata(args: argparse.Namespace) -> int:
 def _shorts_line(ss: reference.ShortSummary) -> str:
     if not ss.ok:
         return f"FAILED {ss.error} — keeping the previous snapshot"
-    return f"issuers={ss.issuers} matched={ss.matched}"
+    return (f"issuers={ss.issuers} matched={ss.matched} "
+            f"{'changed' if ss.changed else 'unchanged'}")
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
