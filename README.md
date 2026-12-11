@@ -22,6 +22,7 @@ FI marknadssok ──► ingest ──► raw_transaction   (append-only, source
    Riksbank SWEA ──► refdata fx    │
    OpenFIGI      ──► refdata figi  │
    Yahoo/CSV     ──► refdata marketcaps
+   FI blankning  ──► refdata shorts
                                    │
                               aggregate ──► agg_company_period
                                    │
@@ -32,7 +33,7 @@ FI marknadssok ──► ingest ──► raw_transaction   (append-only, source
 | --- | --- |
 | `ingest` | Fetches the FI export by publication-date window into `raw_transaction`. Rows FI stops returning are marked superseded, never deleted. |
 | `normalize` | Rebuilds `transaction_norm` from the live raw rows: parses dates, numbers and booleans. |
-| `refdata` | FX rates from the Riksbank, ISIN → ticker from OpenFIGI (Nasdaq Stockholm, First North, Spotlight or NGM listing), ISIN → Yahoo symbol from Yahoo's search, market caps from Yahoo — one batch request through yahooquery, yfinance per symbol for whatever it missed, then a manual CSV. |
+| `refdata` | FX rates from the Riksbank, ISIN → ticker from OpenFIGI (Nasdaq Stockholm, First North, Spotlight or NGM listing), ISIN → Yahoo symbol from Yahoo's search, market caps from Yahoo — one batch request through yahooquery, yfinance per symbol for whatever it missed, then a manual CSV. Short interest from FI's short-selling register (one snapshot a day). |
 | `aggregate` | Classifies every row (counted, or excluded with a reason), then sums buys and sells per company for the `7d`, `30d`, `90d`, `365d`, `ytd` and `all` windows. |
 | `export-static` | Writes the JSON the frontend reads. The leaderboard gets every row with a sound SEK value, of every nature, and aggregates it in the browser. |
 

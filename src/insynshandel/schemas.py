@@ -101,6 +101,12 @@ class CompanyDetail(BaseModel):
     primary_isin: str | None
     market_cap: float | None
     market_cap_as_of: str | None
+    # FI's short-selling register: the sum of net short positions above 0.1 %
+    # of the shares, in percent. 0.0 = not on FI's list (below 0.1 %); None =
+    # no fetch within config.SHORT_MAX_AGE_DAYS.
+    short_pct: float | None
+    short_position_date: str | None   # newest position in that sum
+    short_as_of: str | None           # the day it was fetched
     verification: Verification
     unverifiable_reason: UnverifiableReason | None   # None when verified
     name_variants: list[NameVariant]
@@ -160,6 +166,7 @@ class FactsCompany(BaseModel):
     # the quoted share's last price, SEK; None when there is none fresher than
     # config.PRICE_MAX_AGE_DAYS — compared with FactsYear.q's average buy price
     price: float | None
+    short_pct: float | None    # CompanyDetail.short_pct
 
 
 class FactsNature(BaseModel):
@@ -223,6 +230,7 @@ class BoardEntry(BaseModel):
     ticker: str | None
     market_cap: float | None
     price: float | None    # FactsCompany.price
+    short_pct: float | None  # FactsCompany.short_pct
     buy: int               # whole SEK, summed from the rounded fact rows
     sell: int
     # over the bought / sold rows with q > 0: shares and their value, whole SEK

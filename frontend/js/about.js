@@ -6,7 +6,7 @@
  * a fetch fails.
  */
 
-import { url, getJSON, fmt, el, clear, setStatus, stamp } from './insyn.js?v=6';
+import { url, getJSON, fmt, el, clear, setStatus, stamp } from './insyn.js?v=7';
 
 const statusNode = document.getElementById('status');
 const coverageNode = document.getElementById('coverage');

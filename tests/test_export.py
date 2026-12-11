@@ -582,3 +582,67 @@ def test_stale_price_is_not_shipped(built, monkeypatch):
     assert price() == 100
     monkeypatch.setattr(config, "today", lambda: date(2026, 10, 10))
     assert price() is None
+
+
+# ── short interest (FI's blankningsregister) ──────────────────────────────
+def _shorts(conn, day, rows):
+    """A short_interest snapshot for `day`: [(lei, pct)]."""
+    conn.execute("INSERT INTO short_fetch (fetched_on, fetched_at, n_rows) VALUES (?, ?, ?)",
+                 (day, day + "T12:00:00", len(rows)))
+    conn.executemany(
+        "INSERT INTO short_interest (lei, fetched_on, issuer_name, short_pct, position_date) "
+        "VALUES (?, ?, 'x', ?, ?)", [(lei, day, pct, day) for lei, pct in rows])
+
+
+def test_short_interest_reaches_facts_board_and_company_detail(built, monkeypatch, tmp_path):
+    from insynshandel import doctor
+
+    s = _board_on(built, monkeypatch, tmp_path)   # pins today; exports once
+    today = config.today().isoformat()
+    lei = json.loads((s.out_dir / "board.json").read_text())["entries"][0]["lei"]
+    _shorts(built, today, [(lei, 3.5)])
+    s = export_static.export(built, tmp_path / "dist2")
+
+    companies = json.loads((s.out_dir / "facts-meta.json").read_text())["companies"]
+    by_lei = {c["lei"]: c["short_pct"] for c in companies}
+    assert by_lei[lei] == 3.5
+    # fetched today, not on FI's list: below 0.1 %, shipped as 0 — not unknown
+    assert all(v == 0.0 for k, v in by_lei.items() if k != lei)
+    board = json.loads((s.out_dir / "board.json").read_text())
+    assert next(e for e in board["entries"] if e["lei"] == lei)["short_pct"] == 3.5
+    d = reads.company_detail(built, lei)
+    assert (d.short_pct, d.short_position_date, d.short_as_of) == (3.5, today, today)
+    assert doctor.short_parity(built, s.out_dir)[0]
+
+
+def test_stale_short_interest_is_not_shipped(built, monkeypatch):
+    lei = built.execute("SELECT lei FROM company LIMIT 1").fetchone()["lei"]
+    _shorts(built, "2026-09-08", [(lei, 2.0)])
+
+    def short():
+        return next(c.short_pct for c in reads.facts(built).meta.companies if c.lei == lei)
+
+    monkeypatch.setattr(config, "today", lambda: date(2026, 9, 10))
+    assert short() == 2.0
+    monkeypatch.setattr(config, "today", lambda: date(2026, 10, 10))
+    assert short() is None
+    assert reads.company_detail(built, lei).short_pct is None
+
+
+def test_never_fetched_short_interest_is_null(built):
+    assert all(c.short_pct is None for c in reads.facts(built).meta.companies)
+
+
+def test_short_parity_catches_a_drifted_figure(built, monkeypatch, tmp_path):
+    from insynshandel import doctor
+
+    s = _board_on(built, monkeypatch, tmp_path)
+    lei = built.execute("SELECT lei FROM company LIMIT 1").fetchone()["lei"]
+    _shorts(built, config.today().isoformat(), [(lei, 1.5)])
+    s = export_static.export(built, tmp_path / "dist2")
+    assert doctor.short_parity(built, s.out_dir)[0]
+    path = s.out_dir / "facts-meta.json"
+    fm = json.loads(path.read_text())
+    next(c for c in fm["companies"] if c["lei"] == lei)["short_pct"] = 9.9
+    path.write_text(json.dumps(fm))
+    assert not doctor.short_parity(built, s.out_dir)[0]

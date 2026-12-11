@@ -85,6 +85,8 @@ const nfPrice         = new Intl.NumberFormat('sv-SE', { maximumFractionDigits: 
 const nfInt           = new Intl.NumberFormat('sv-SE');
 /* Fixed at two decimals so a column of percentages lines up on the comma. */
 const nfPct           = new Intl.NumberFormat('sv-SE', { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero' });
+/* A share of the company that is shorted: never signed. */
+const nfShort         = new Intl.NumberFormat('sv-SE', { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export const fmt = {
     int:     (n) => nfInt.format(n),
@@ -93,6 +95,9 @@ export const fmt = {
     compact: (n) => (Math.abs(n) >= MD ? `${nfMd.format(n / MD)}\u00a0md` : nfCompact.format(n)),
     signed:  (n) => (Math.abs(n) >= MD ? `${nfMdSigned.format(n / MD)}\u00a0md` : nfCompactSigned.format(n)),
     pct:     (n) => nfPct.format(n),
+    /* FI's short interest, in percent (4.26 = 4,26 %). 0 is "not on FI's
+     * list": the register only sums positions above 0.1 %. */
+    short:   (n) => (n === 0 ? '< 0,1\u00a0%' : nfShort.format(n / 100)),
 };
 
 /* ---------- DOM ---------- */
@@ -168,6 +173,19 @@ export function pctCell(value, { className = '' } = {}) {
     if (value === null || value === undefined) return dashCell(className);
     const cls = ['num', className, value < 0 ? 'neg' : ''].filter(Boolean).join(' ');
     return el('td', { class: cls, text: fmt.pct(value), title: `${value}` });
+}
+
+/* Short interest from FI's blankningsregister. null = no recent fetch,
+ * 0 = below the register's 0.1 % threshold. */
+export function shortCell(value, { className = '' } = {}) {
+    if (value === null || value === undefined) return dashCell(className);
+    return el('td', {
+        class: ['num', className, value === 0 ? 'muted' : ''].filter(Boolean).join(' '),
+        text: fmt.short(value),
+        title: value === 0
+            ? "not on FI's short list: under 0.1 % of the shares shorted, or nothing reported"
+            : `${value} % of the shares shorted, FI's sum of positions above 0.1 %`,
+    });
 }
 
 export function dashCell(className = '') {

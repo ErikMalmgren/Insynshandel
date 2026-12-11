@@ -231,6 +231,7 @@ def test_company_totals(chat, api):
     got = ok(chat, api, "get_company_totals", {"lei": VOLVO})
     assert got["rows"] == [["30d", "2026-11-01", "2026-12-01", 445000, 31000, 414000, 3, 1, 1]]
     assert "recent_transactions" not in got
+    assert (got["short_interest_pct"], got["short_interest_position_date"]) == (2.5, "2026-11-28")
 
 
 def test_company_transactions(chat, api):
@@ -309,6 +310,13 @@ def test_leaderboard_by_price_change_leaves_out_the_unknown(chat, api):
     assert [(r[0], r[at]) for r in got["rows"]] == [(VOLVO_CAR, -20), (VOLVO, 25)]
 
 
+def test_leaderboard_by_short_interest_leaves_out_the_unknown(chat, api):
+    """0 is a figure (not on FI's list); null, no recent fetch, is left out."""
+    got = ok(chat, api, "get_leaderboard", {"sort": "short_interest"})
+    at = got["columns"].index("short_interest_pct")
+    assert [(r[0], r[at]) for r in got["rows"]] == [(VOLVO, 2.5), (BIG, 0)]
+
+
 def view(chat, api, path, args=None):
     """get_current_view, asked on the leaderboard at `path`: its result and
     whether it is an error."""
@@ -347,6 +355,7 @@ def test_current_view_is_the_table_on_screen(chat, api):
     assert volvo["price_change_since_sells_pct"] == -37.5
     assert volvo["net_pct_of_market_cap"] == 0.4 and volvo["latest_transaction_date"] == "2026-11-16"
     assert rows[1]["price_change_pct"] is None
+    assert [r["short_interest_pct"] for r in rows] == [2.5, 0, None]
 
 
 def test_current_view_follows_the_visitors_sort_and_filter(chat, api):

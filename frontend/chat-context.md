@@ -106,6 +106,14 @@ the company was skipped. The most likely reason is given:
 - `no_ticker`: no ticker was found for it.
 - `no_quote`: it has a ticker, but the price source had no figure.
 
+## Short interest
+
+Short interest comes from Finansinspektionen's short-selling register (blankningsregistret): the sum
+of every net short position above 0.1 % of a company's shares, as reported to FI. Holders report it
+themselves and FI publishes it without review. It is today's figure, not the figure at the time of
+any transaction, and there is no history yet. A company not on FI's list shows 0: less than 0.1 %
+is shorted, or nothing was reported. Empty means the site has no figure from the last week.
+
 ## Reading the numbers with care
 
 - Ranking by net value ranks the largest companies first, because they are larger. Net value as a
@@ -137,6 +145,10 @@ Fields:
   the site does not normally count them.
 - `latest_transaction_date`: the newest matching transaction.
 - `market_cap_sek`: the current market cap in SEK. Empty when unknown.
+- `short_interest_pct`: today's short interest, in percent of the shares (4.26 means 4.26%), from
+  FI's short-selling register. 0 means not on FI's list, under 0.1%. Empty when the site has no
+  recent figure. `short_interest_position_date` is the newest position in that sum, and
+  `short_interest_as_of` the day the site read it.
 - `distinct_buyers`, `distinct_sellers`: how many different people or related entities bought or
   sold. One person can be in both.
 - `net_pct_of_market_cap`: net value as a percentage of market cap.

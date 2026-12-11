@@ -42,7 +42,9 @@ BIG_TX = [_tx(f"2026-11-{28 - i // 10:02d}", NAMES[i % 3], "Styrelseledamot", "F
 def _company(lei, name, ticker, tx):
     return {
         "lei": lei, "name": name, "ticker": ticker, "primary_isin": "SE0000115446",
-        "market_cap": 668598992896.0, "market_cap_as_of": "2026-12-01", "verification": "ok",
+        "market_cap": 668598992896.0, "market_cap_as_of": "2026-12-01",
+        "short_pct": 2.5, "short_position_date": "2026-11-28", "short_as_of": "2026-12-01",
+        "verification": "ok",
         "unverifiable_reason": None, "name_variants": [],
         "periods": [{"period": "30d", "period_start": "2026-11-01", "period_end": "2026-12-01",
                      "buy_value_sek": 445000.4, "sell_value_sek": 31000.0, "net_value_sek": 414000.4,
@@ -92,11 +94,12 @@ _FACTS = {
 }
 
 
-def _entry(lei, name, ticker, cap, buy, sell, price=None, buy_q=0, sell_q=0):
+def _entry(lei, name, ticker, cap, buy, sell, price=None, buy_q=0, sell_q=0, short=None):
     """buy_q and sell_q are shares of the class `price` is quoted for, as
-    board.json carries them; the value behind them is all of buy or sell."""
+    board.json carries them; the value behind them is all of buy or sell.
+    `short` is FI's short interest in percent: 0 = not on FI's list."""
     return {"lei": lei, "name": name, "short_name": name, "ticker": ticker, "market_cap": cap,
-            "price": price, "buy": buy, "sell": sell, "buy_q": buy_q, "buy_qv": buy if buy_q else 0,
+            "price": price, "short_pct": short, "buy": buy, "sell": sell, "buy_q": buy_q, "buy_qv": buy if buy_q else 0,
             "sell_q": sell_q, "sell_qv": sell if sell_q else 0, "tx": 3, "buyers": 2, "sellers": 1,
             "latest": 3790}
 
@@ -121,16 +124,16 @@ FILES = {
     "board.json": {
         "build": "b1", "epoch": "2016-07-01", "period": "30d", "start": "2026-11-01", "end": "2026-12-01",
         "rows": 9, "computed_at": NOW, "entries": [
-            _entry(VOLVO, "AB Volvo", "VOLV-B", 1e9, 5000000, 1000000, 125.0, 50000, 5000),
+            _entry(VOLVO, "AB Volvo", "VOLV-B", 1e9, 5000000, 1000000, 125.0, 50000, 5000, short=2.5),
             _entry(VOLVO_CAR, "Volvo Car AB", "VOLCAR-B", None, 100, 9000000, 40.0, 2),
-            _entry(BIG, "Big Company AB", None, 1e6, 200000, 0, None, 1000)]},
+            _entry(BIG, "Big Company AB", None, 1e6, 200000, 0, None, 1000, short=0.0)]},
     "facts-meta.json": {
         "build": "b1", "epoch": "2016-07-01", "windows": _WINDOWS, "years": [2026],
         "companies": [
             {"lei": VOLVO, "name": "AB Volvo", "short_name": "Volvo", "ticker": "VOLV-B",
-             "market_cap": 1e9, "price": 125.0},
+             "market_cap": 1e9, "price": 125.0, "short_pct": 2.5},
             {"lei": BIG, "name": "Big Company AB", "short_name": "Big Company", "ticker": None,
-             "market_cap": 1e6, "price": None}],
+             "market_cap": 1e6, "price": None, "short_pct": 0.0}],
         "natures": _NATURES, "instruments": [{"name": "Aktie", "rows": 3}, {"name": "Teckningsoption", "rows": 1}],
         "position_groups": ["VD"], "row_count": len(_FACTS["d"]), "computed_at": NOW},
     "facts/2026.json": {"build": "b1", "year": 2026, "count": len(_FACTS["d"]), **_FACTS},

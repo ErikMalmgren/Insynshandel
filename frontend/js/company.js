@@ -6,7 +6,9 @@
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, moneyCell, dashCell, stamp, param,
-    tickerMatches } from './insyn.js?v=6';
+    tickerMatches } from './insyn.js?v=7';
+
+const FI_SHORT_ISSUER = 'https://www.fi.se/sv/vara-register/fis-marknadsregister/blankning/register/Emittent?id=';
 
 /* agg_company_period is written per window only when counted transactions
  * exist there, and the export orders the array alphabetically — '365d', '90d',
@@ -170,6 +172,7 @@ function facts(c) {
                 ? el('span', { class: 'muted', text: ` as of ${c.market_cap_as_of}` })
                 : null);
     }
+    row('Short interest', ...shortInterest(c));
     if (c.verification === 'ok') {
         row('Verification', 'ok — values checked against the market cap');
     } else {
@@ -178,6 +181,29 @@ function facts(c) {
             unverifiableHelp(c));
     }
     return dl;
+}
+
+/* FI's blankningsregister: the sum of every net short position above 0.1 %
+ * of the shares. 0 = not on FI's list; null = no fetch in the last week. */
+function shortInterest(c) {
+    const pct = c.short_pct;
+    if (pct === null || pct === undefined) {
+        return [el('span', { class: 'muted', text: '— not available' })];
+    }
+    const source = el('a', {
+        href: FI_SHORT_ISSUER + encodeURIComponent(c.lei), rel: 'noopener',
+        text: "FI's register",
+    });
+    if (pct === 0) {
+        return [el('span', { class: 'muted', text: `${fmt.short(0)} — not on FI's short list as of ${c.short_as_of} (` },
+            source, ')')];
+    }
+    return [
+        el('span', { title: "the sum of every reported net short position above 0.1 % of the shares",
+            text: fmt.short(pct) }),
+        el('span', { class: 'muted' },
+            c.short_position_date ? ` · latest position ${c.short_position_date} · ` : ' · ', source),
+    ];
 }
 
 /* Each name is a toggle that narrows the transaction list to the rows FI

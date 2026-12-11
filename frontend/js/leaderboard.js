@@ -21,7 +21,7 @@
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, moneyCell, mcapCell, pctCell, dashCell,
-    tickerMatches } from './insyn.js?v=6';
+    shortCell, tickerMatches } from './insyn.js?v=7';
 
 const PRESETS = [
     ['7d',   '7 days'],
@@ -53,6 +53,9 @@ const COLUMNS = [
     { key: 'sell',   label: 'sold',     kind: 'money', cls: 'opt' },
     { key: 'tx',     label: 'tx',       kind: 'int',   cls: 'opt' },
     { key: 'mcap',   label: 'mcap',     kind: 'mcap',  cls: 'opt' },
+    { key: 'short',  label: 'short',    kind: 'short', cls: 'opt',
+      title: "today's short interest: the share of the company shorted, FI's sum of "
+        + 'positions above 0.1 % — not as of the range' },
 ];
 
 /* The price change compares an average of filed prices with today's quote,
@@ -267,7 +270,7 @@ const deltaHidden = () => windows.has(DELTA_MAX_RANGE)
     && state.from < windows.get(DELTA_MAX_RANGE).start;
 
 /* One board row. `co` is a facts-meta company or a board.json entry — both
- * carry lei, name, short_name, ticker, market_cap and price. */
+ * carry lei, name, short_name, ticker, market_cap, price and short_pct. */
 function entry(co, { buy, sell, tx, buyers, sellers, latest, buy_q, buy_qv, sell_q, sell_qv }) {
     const net = buy - sell;
     const avgBuy = buy_q > 0 ? buy_qv / buy_q : null;
@@ -290,6 +293,8 @@ function entry(co, { buy, sell, tx, buyers, sellers, latest, buy_q, buy_qv, sell
          * got through anyway must not divide (mcapCell warns about it) */
         pct: co.market_cap ? net / co.market_cap : null,
         price: co.price,
+        /* null on a board.json from before the field existed */
+        short: co.short_pct ?? null,
         avgBuy,
         avgSell,
         buyShares: buy_q,
@@ -430,6 +435,8 @@ function cell(entry, col) {
             return mcapCell(entry.mcap, entry.lei, { className: col.cls });
         case 'pct':
             return pctCell(entry.pct, { className: col.cls });
+        case 'short':
+            return shortCell(entry.short, { className: col.cls });
         case 'insiders':
             return el('td', {
                 class: 'num',
@@ -779,6 +786,7 @@ window.InsynLeaderboard = Object.freeze({
                 lei: e.lei, name: e.fullName, ticker: e.ticker, buy: e.buy, sell: e.sell, net: e.net,
                 pct: e.pct, buyers: e.buyers, sellers: e.sellers, tx: e.tx, latest: isoOf(e.latest),
                 mcap: e.mcap, price: e.price, avgBuy: e.avgBuy, avgSell: e.avgSell, delta: e.delta,
+                short: e.short,
             })),
         };
     },

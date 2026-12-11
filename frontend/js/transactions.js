@@ -8,7 +8,7 @@
  * loaded issue no request.
  */
 
-import { url, getJSON, fmt, el, clear, setStatus, dashCell, moneyCell } from './insyn.js?v=6';
+import { url, getJSON, fmt, el, clear, setStatus, dashCell, moneyCell } from './insyn.js?v=7';
 
 const PRESETS = [
     ['7d',   '7 days'],

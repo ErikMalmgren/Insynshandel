@@ -28,6 +28,10 @@ FI_FIELD_COUNT = 23                # 22 real columns + trailing empty
 FI_ROW_CAP = 1000                  # hard, per query
 FI_EARLIEST = "2016-07-01"         # MAR entry into force; earlier queries return 0
 
+# FI's short-selling register (blankningsregistret): one .ods row per issuer,
+# keyed on LEI, the sum of every net short position above 0.1 %.
+FI_SHORT_AGGREGATE_URL = "https://www.fi.se/BlankningsRegister/GetBlankningsregisterAggregat"
+
 # ── Time ────────────────────────────────────────────────────────────────────
 # All FI timestamps are Europe/Stockholm local, no offset. "Today", for choosing
 # which publication-date windows to fetch, means today *there*.
@@ -157,5 +161,8 @@ INACTIVE_AFTER_DAYS = 730
 # would be against a stale quote (a company whose fetch has been failing keeps
 # its last market_cap row).
 PRICE_MAX_AGE_DAYS = 7
+# Short interest from a fetch older than this is not shipped: absence from an
+# old list says nothing about today.
+SHORT_MAX_AGE_DAYS = 7
 COMPANY_TX_LIMIT = 50                             # recent transactions per company detail,
                                                   # extended to finish the cut-off day

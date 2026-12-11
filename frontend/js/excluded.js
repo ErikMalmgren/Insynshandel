@@ -6,7 +6,7 @@
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, dashCell, moneyCell, mcapCell }
-    from './insyn.js?v=6';
+    from './insyn.js?v=7';
 
 /* The ordered filter, first rule first — aggregate.EXCLUDE_REASONS — with
  * what each one means for a reader. */

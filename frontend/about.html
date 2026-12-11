@@ -12,11 +12,11 @@
 <link rel="canonical" href="https://insyn.malmgren.dev/about.html">
 <link rel="stylesheet" href="/css/insyn.css?v=7">
 <!-- fetched alongside the page script, not after it: every page script imports it -->
-<link rel="modulepreload" href="/js/insyn.js?v=6">
-<script type="module" src="/js/about.js?v=7"></script>
+<link rel="modulepreload" href="/js/insyn.js?v=7">
+<script type="module" src="/js/about.js?v=8"></script>
 <!-- the chat widget: config, then lookups, then the widget -->
-<script defer src="/js/chat-config.js?v=4"></script>
-<script defer src="/js/chat-tools.js?v=4"></script>
+<script defer src="/js/chat-config.js?v=5"></script>
+<script defer src="/js/chat-tools.js?v=5"></script>
 <script defer src="/js/claude-chat.js?v=3"></script>
 </head>
 <body>
@@ -135,10 +135,27 @@ reason, guessed from the filings alone.</p>
 </section>
 
 <section>
+<h2 class="section-head">short interest</h2>
+
+<p class="prose" id="short-interest">The <strong>short</strong> figure is the share of a
+company's shares that is sold short, from Finansinspektionen's
+<a href="https://www.fi.se/sv/vara-register/blankningsregistret/" rel="noopener">short-selling
+register</a>: the sum of every net short position above 0.1 %, as the holders report it. FI
+publishes the reports as they come in, without reviewing them. The site reads FI's list once
+per build, at least once a night, and keeps each day's copy. It shows today's figure, not the
+figure at the time of any insider trade. A company that is not on FI's list shows
+<em>&lt; 0,1 %</em>. If the list could not be read for a week, the figure is shown as not
+available rather than out of date.</p>
+</section>
+
+<section>
 <h2 class="section-head">source</h2>
 <dl class="kv prose">
     <dt>Register</dt>
     <dd><a href="https://marknadssok.fi.se/" rel="noopener">marknadssok.fi.se</a> — Finansinspektionen</dd>
+
+    <dt>Short interest</dt>
+    <dd><a href="https://www.fi.se/sv/vara-register/blankningsregistret/" rel="noopener">blankningsregistret</a> — Finansinspektionen</dd>
 
     <dt>FX rates</dt>
     <dd>Riksbanken SWEA, per transaction date</dd>

@@ -27,6 +27,39 @@ FI_SEARCH = (
 _SHARES_SQL = ", ".join(f"'{t}'" for t in config.SHARE_INSTRUMENT_TYPES)
 
 
+
+class ShortInterest(NamedTuple):
+    """FI's short interest for one company, from the newest fetch."""
+    pct: float | None             # 0.0 = not on FI's list (below 0.1 %)
+    position_date: str | None     # newest position in the sum
+    as_of: str | None             # the fetch date
+
+
+_SHORT_UNKNOWN = ShortInterest(None, None, None)
+
+
+class _Shorts:
+    """`short_interest_current`, shipped only while the newest fetch is fresher
+    than config.SHORT_MAX_AGE_DAYS. Within that, a company missing from FI's
+    list is below 0.1 % (0.0); past it, everything is unknown (None)."""
+
+    def __init__(self, conn: sqlite3.Connection, lei: str | None = None) -> None:
+        """Every company's figure, or only `lei`'s."""
+        last = conn.execute("SELECT MAX(fetched_on) d FROM short_fetch").fetchone()["d"]
+        fresh = (config.today() - timedelta(days=config.SHORT_MAX_AGE_DAYS)).isoformat()
+        self.as_of = last if last is not None and last >= fresh else None
+        self.by_lei = {
+            r["lei"]: ShortInterest(r["short_pct"], r["position_date"], r["fetched_on"])
+            for r in conn.execute(
+                "SELECT lei, short_pct, position_date, fetched_on FROM short_interest_current "
+                "WHERE :lei IS NULL OR lei = :lei", {"lei": lei})
+        } if self.as_of else {}
+
+    def get(self, lei: str) -> ShortInterest:
+        if self.as_of is None:
+            return _SHORT_UNKNOWN
+        return self.by_lei.get(lei, ShortInterest(0.0, None, self.as_of))
+
 def _iso_now() -> str:
     return config.now_local_iso()
 
@@ -248,6 +281,7 @@ def facts(conn: sqlite3.Connection,
             {"fresh": (config.today() - timedelta(days=config.PRICE_MAX_AGE_DAYS)).isoformat()},
         )
     }
+    shorts = _Shorts(conn)
     companies = []
     for lei in leis:
         co = info.get(lei)
@@ -257,6 +291,7 @@ def facts(conn: sqlite3.Connection,
             ticker=_ticker(co["raw_ticker"], co["figi_name"], co["yahoo_symbol"]) if co else None,
             market_cap=co["market_cap_sek"] if co else None,
             price=co["price_sek"] if co else None,
+            short_pct=shorts.get(lei).pct,
         ))
 
     # The year files' columns are in the hash too: a year file cached from a
@@ -333,7 +368,8 @@ def board(f: Facts) -> schemas.Board:
         co = m.companies[c]
         entries.append(schemas.BoardEntry(
             lei=co.lei, name=co.name, short_name=co.short_name, ticker=co.ticker,
-            market_cap=co.market_cap, price=co.price, buy=a["buy"], sell=a["sell"],
+            market_cap=co.market_cap, price=co.price, short_pct=co.short_pct,
+            buy=a["buy"], sell=a["sell"],
             buy_q=a["buy_q"], buy_qv=a["buy_qv"], sell_q=a["sell_q"], sell_qv=a["sell_qv"],
             tx=a["tx"], buyers=len(a["buyers"]), sellers=len(a["sellers"]),
             latest=a["latest"],
@@ -504,12 +540,15 @@ def company_detail(
 
     ticker = _ticker(co["raw_ticker"], co["figi_name"], co["yahoo_symbol"])
     verified = mc is not None and mc["market_cap_sek"] is not None
+    short = _Shorts(conn, lei).get(lei)
     return schemas.CompanyDetail(
         lei=co["lei"], name=co["display_name"] or co["lei"],
         ticker=ticker,
         primary_isin=co["primary_isin"],
         market_cap=mc["market_cap_sek"] if mc else None,
         market_cap_as_of=mc["as_of"] if mc else None,
+        short_pct=short.pct, short_position_date=short.position_date,
+        short_as_of=short.as_of,
         verification="ok" if verified else "unverifiable",
         unverifiable_reason=None if verified else _unverifiable_reason(conn, lei, ticker),
         name_variants=variants, periods=periods,

@@ -1,7 +1,7 @@
 """`insyn` command-line entry point.
 
 Implemented: ``db migrate``, ``ingest {backfill,recent,gaps}``, ``normalize``,
-``refdata {fx,figi,marketcaps}``, ``aggregate``, ``build``, ``export-static``,
+``refdata {fx,figi,marketcaps,shorts}``, ``aggregate``, ``build``, ``export-static``,
 ``doctor``.
 """
 
@@ -335,7 +335,17 @@ def _cmd_refdata(args: argparse.Namespace) -> int:
                 return 1
             print(f"refdata marketcaps: attempted={ms.attempted} written={ms.written} "
                   f"by_provider={ms.by_provider} failures={ms.failures}")
+        elif step == "shorts":
+            ss = reference.short_interest(conn)
+            print(f"refdata shorts: {_shorts_line(ss)}")
+            rc |= 0 if ss.ok else 1
     return rc
+
+
+def _shorts_line(ss: reference.ShortSummary) -> str:
+    if not ss.ok:
+        return f"FAILED {ss.error} — keeping the previous snapshot"
+    return f"issuers={ss.issuers} matched={ss.matched}"
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
@@ -381,6 +391,11 @@ def _cmd_build(args: argparse.Namespace) -> int:
             conn, standalone=False, progress=_marketcap_progress(args.quiet))
         print(f"  marketcaps written={ms.written} by_provider={ms.by_provider}"
               + (f" DEGRADED {ms.degraded}" if ms.degraded else "") + took())
+
+    if args.no_shorts:
+        print("  shorts skipped (--no-shorts)")
+    else:                                         # failure => warn, continue
+        print(f"  shorts {_shorts_line(reference.short_interest(conn))}{took()}")
 
     print("build: aggregate")
     ag = aggregate.run(conn)
@@ -433,8 +448,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("normalize", help="rebuild transaction_norm from raw_live")
 
-    rd = sub.add_parser("refdata", help="reference data: fx / figi / marketcaps")
-    rd.add_argument("steps", nargs="+", choices=["fx", "figi", "marketcaps"])
+    rd = sub.add_parser("refdata", help="reference data: fx / figi / marketcaps / shorts")
+    rd.add_argument("steps", nargs="+", choices=["fx", "figi", "marketcaps", "shorts"])
     rd.add_argument("--backfill", action="store_true",
                     help="fx: refetch every currency from 2016-07-01, needed or not")
     rd.add_argument("--limit", type=int, default=None, help="figi: cap ISINs this run")
@@ -449,6 +464,8 @@ def build_parser() -> argparse.ArgumentParser:
     bd.add_argument("--no-figi", action="store_true", help="skip the OpenFIGI step")
     bd.add_argument("--no-marketcaps", action="store_true",
                     help="skip the Yahoo market caps; everything stays 'unverifiable'")
+    bd.add_argument("--no-shorts", action="store_true",
+                    help="skip FI's short-selling register; the last snapshot stays")
     bd.add_argument("--quiet", action="store_true",
                     help="no fx/figi/marketcaps progress meter, only the summaries")
 

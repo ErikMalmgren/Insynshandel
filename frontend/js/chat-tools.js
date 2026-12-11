@@ -20,7 +20,7 @@
 
     /* The same URL the page scripts import, so it is the same module and the
      * same cache. Bump it with theirs. */
-    const site = () => import('/js/insyn.js?v=6');
+    const site = () => import('/js/insyn.js?v=7');
 
     const MAX_ROWS = 60;
     const MAX_CHARS = 18000;        // under claude-chat.js's maxToolChars
@@ -193,8 +193,8 @@
         name: 'get_company_totals',
         group: 'company',
         description: 'One company\'s insider totals for the preset periods (7d, 30d, 90d, 365d, ytd, all), with market '
-            + 'cap. A period that is missing had no counted transactions. For other dates, or the transactions '
-            + 'themselves, use get_company_transactions.',
+            + 'cap and today\'s short interest. A period that is missing had no counted transactions. For other '
+            + 'dates, or the transactions themselves, use get_company_transactions.',
         input_schema: object({ lei: LEI }, ['lei']),
         async run(input) {
             const code = lei(input.lei);
@@ -209,6 +209,9 @@
                     ticker: c.ticker,
                     market_cap_sek: round(c.market_cap),
                     market_cap_as_of: c.market_cap_as_of,
+                    short_interest_pct: c.short_pct ?? null,
+                    short_interest_position_date: c.short_position_date ?? null,
+                    short_interest_as_of: c.short_as_of ?? null,
                     verification: c.verification,
                     unverifiable_reason: c.unverifiable_reason,
                     transactions_filed: c.tx_count_total,
@@ -266,7 +269,8 @@
         },
     };
 
-    const SORT_BY = ['net', 'bought', 'sold', 'pct_of_market_cap', 'buyers', 'sellers', 'price_change'];
+    const SORT_BY = ['net', 'bought', 'sold', 'pct_of_market_cap', 'buyers', 'sellers', 'price_change',
+        'short_interest'];
 
     const leaderboard = {
         name: 'get_leaderboard',
@@ -280,7 +284,8 @@
                 description: 'What to rank by. Default: net. Ranking by value favours large companies; '
                     + 'pct_of_market_cap does not, but leaves out companies with no known market cap. '
                     + 'price_change leaves out companies with no current share price or no purchases of the '
-                    + 'quoted share class.',
+                    + 'quoted share class. short_interest ranks by today\'s short interest and leaves out '
+                    + 'companies with no recent figure.',
             },
             direction: {
                 type: 'string', enum: ['desc', 'asc'],
@@ -305,6 +310,7 @@
                     e, net, bought: e.buy, sold: e.sell, buyers: e.buyers, sellers: e.sellers,
                     pct_of_market_cap: e.market_cap ? (100 * net) / e.market_cap : null,
                     avgBuy, avgSell, price_change: change(avgBuy), sellChange: change(avgSell),
+                    short_interest: e.short_pct ?? null,
                 };
             }).filter((x) => x[sort] !== null)
                 .sort((a, b) => (down ? b[sort] - a[sort] : a[sort] - b[sort]));
@@ -312,7 +318,7 @@
             const rows = entries.map((x) => [x.e.lei, x.e.name, x.e.ticker, round(x.bought), round(x.sold),
                 round(x.net), fixed(x.pct_of_market_cap, 3), x.e.tx, x.buyers, x.sellers,
                 fixed(x.e.price || null, 2), fixed(x.avgBuy, 2), fixed(x.price_change, 1),
-                fixed(x.avgSell, 2), fixed(x.sellChange, 1)]);
+                fixed(x.avgSell, 2), fixed(x.sellChange, 1), x.short_interest]);
             return {
                 label: `Looked up the leaderboard, ${board.start} to ${board.end}, by ${sort.replace(/_/g, ' ')}`,
                 href: '/',
@@ -320,7 +326,7 @@
                     ['lei', 'name', 'ticker', 'buy_value_sek', 'sell_value_sek', 'net_value_sek',
                         'net_pct_of_market_cap', 'counted_transactions', 'distinct_buyers', 'distinct_sellers',
                         'share_price_sek', 'avg_buy_price_sek', 'price_change_pct', 'avg_sell_price_sek',
-                        'price_change_since_sells_pct'],
+                        'price_change_since_sells_pct', 'short_interest_pct'],
                     rows, rows.length,
                     { from: board.start, to: board.end, sort, computed_at: board.computed_at },
                     limit(input.limit, 10, 25)),
@@ -449,6 +455,7 @@
     const VIEW_SORT = {
         net: 'net', bought: 'buy', sold: 'sell', pct_of_market_cap: 'pct', buyers: 'buyers',
         price_change: 'delta', latest: 'latest', transactions: 'tx', market_cap: 'mcap', name: 'name',
+        short_interest: 'short',
     };
     const VIEW_WAIT_MS = 8000;      // a query still adding up its year files
 
@@ -509,7 +516,8 @@
             const rows = view.rows.map((e) => [e.lei, e.name, e.ticker, round(e.buy), round(e.sell), round(e.net),
                 fixed(pct(e.pct), 3), e.tx, e.buyers, e.sellers, e.latest, round(e.mcap),
                 fixed(e.price || null, 2), fixed(e.avgBuy, 2), fixed(pct(e.delta), 1), fixed(e.avgSell, 2),
-                fixed(e.price && e.avgSell && !view.deltaHidden ? (100 * e.price) / e.avgSell - 100 : null, 1)]);
+                fixed(e.price && e.avgSell && !view.deltaHidden ? (100 * e.price) / e.avgSell - 100 : null, 1),
+                e.short ?? null]);
             const sum = (k) => round(view.rows.reduce((total, e) => total + (e[k] || 0), 0));
             const listOf = (names, fallback) => (names === null ? fallback : names.join(', ') || 'none');
             return {
@@ -520,7 +528,8 @@
                     ['lei', 'name', 'ticker', 'buy_value_sek', 'sell_value_sek', 'net_value_sek',
                         'net_pct_of_market_cap', 'transactions', 'distinct_buyers', 'distinct_sellers',
                         'latest_transaction_date', 'market_cap_sek', 'share_price_sek', 'avg_buy_price_sek',
-                        'price_change_pct', 'avg_sell_price_sek', 'price_change_since_sells_pct'],
+                        'price_change_pct', 'avg_sell_price_sek', 'price_change_since_sells_pct',
+                        'short_interest_pct'],
                     rows, rows.length,
                     {
                         from: view.from,

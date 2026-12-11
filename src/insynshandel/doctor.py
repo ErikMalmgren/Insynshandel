@@ -527,6 +527,60 @@ def _aggregate_checks(c: _Checks, conn: sqlite3.Connection) -> None:
         c.skip("currency checks", "no fx_rate data — run `insyn refdata fx --backfill`")
 
 
+# ── short interest ───────────────────────────────────────────────────────────
+def short_fetch_age(conn: sqlite3.Connection) -> int | None:
+    """Days since the newest successful fetch of FI's short list; None = never."""
+    last = conn.execute("SELECT MAX(fetched_on) FROM short_fetch").fetchone()[0]
+    return None if last is None else (config.today() - date.fromisoformat(last)).days
+
+
+def _short_checks(c: _Checks, conn: sqlite3.Connection) -> None:
+    # Soft, like a degraded market-cap provider: FI's short register being down
+    # must not stop a publish. The read layer ships null once it is stale.
+    age = short_fetch_age(conn)
+    if age is None:
+        c.skip("short interest is fresh", "never fetched — run `insyn refdata shorts`")
+        return
+    if age > config.SHORT_MAX_AGE_DAYS:
+        c.skip("short interest is fresh",
+               f"newest fetch is {age} days old — the site shows it as not available")
+    else:
+        c.ok("short interest is fresh", f"fetched {age} days ago")
+    c.check(
+        "short interest is a percentage, one row per company",
+        lambda: (
+            (bad := conn.execute(
+                "SELECT COUNT(*) FROM short_interest_current "
+                "WHERE short_pct < 0 OR short_pct > 100"
+            ).fetchone()[0]) == 0
+            and (dup := conn.execute(
+                "SELECT COUNT(*) - COUNT(DISTINCT lei) FROM short_interest_current"
+            ).fetchone()[0]) == 0,
+            f"{bad} out of range, {dup} duplicate LEIs",
+        ),
+    )
+
+
+def short_parity(conn: sqlite3.Connection, dist) -> tuple[bool, str]:
+    """facts-meta.json's short_pct is short_interest_current's figure, 0 for a
+    company FI does not list, and null for everyone once the fetch is stale."""
+    import json
+
+    companies = json.loads((dist / "facts-meta.json").read_text())["companies"]
+    age = short_fetch_age(conn)
+    if age is None or age > config.SHORT_MAX_AGE_DAYS:
+        bad = [co["lei"] for co in companies if co["short_pct"] is not None]
+        return not bad, (f"stale, yet {len(bad)} ship a figure, e.g. {bad[:3]}" if bad
+                         else "stale — every company ships null")
+    db_pct = {r["lei"]: r["short_pct"] for r in conn.execute(
+        "SELECT lei, short_pct FROM short_interest_current")}
+    bad = [co["lei"] for co in companies
+           if co["short_pct"] is None or abs(co["short_pct"] - db_pct.get(co["lei"], 0.0)) > 1e-9]
+    listed = sum(1 for co in companies if co["lei"] in db_pct)
+    return not bad, (f"{len(bad)} disagree, e.g. {bad[:3]}" if bad
+                     else f"{listed}/{len(companies)} companies on FI's list")
+
+
 def _static_export_checks(c: _Checks, conn: sqlite3.Connection) -> None:
     if not conn.execute("SELECT 1 FROM agg_company_period LIMIT 1").fetchone():
         c.skip("static export", "no aggregates — run `insyn build`")
@@ -578,6 +632,10 @@ def _static_export_checks(c: _Checks, conn: sqlite3.Connection) -> None:
         print(f"  INFO  {len(wild)} board companies whose price is >{WILD_PRICE_CHANGE:.0%} "
               f"off their insiders' average buy — a split or a bad quote?"
               + (f" {', '.join(wild[:5])}" if wild else ""))
+        c.check(
+            "facts-meta's short interest is short_interest_current's",
+            lambda: short_parity(conn, s.out_dir),
+        )
         c.check(
             "no company in facts-meta has market_cap 0 — the 0 sentinel escaped",
             lambda: (not s.warnings, "; ".join(s.warnings) or "clean"),
@@ -832,6 +890,8 @@ def run(*, network: bool = False) -> int:
     _normalize_checks(c, conn)
     print("doctor: classify + aggregate checks")
     _aggregate_checks(c, conn)
+    print("doctor: short-interest checks")
+    _short_checks(c, conn)
     print("doctor: static export checks")
     _static_export_checks(c, conn)
 

@@ -6,6 +6,8 @@ must never leave ``transaction_norm`` half-built.
 * :func:`build_companies` — the LEI-keyed ``company`` entity + name variants.
 * :func:`yahoo_symbols` — Yahoo's ISIN→symbol into ``yahoo_symbol``, unknowns only.
 * :func:`marketcaps` — pluggable providers append ``market_cap`` snapshots.
+* :func:`short_interest` — FI's short-selling aggregate into ``short_interest``,
+  one snapshot per fetch day.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from .. import config
 from ..db import immediate
-from ..sources import openfigi, riksbank
+from ..sources import fi_short, openfigi, riksbank
 from ..sources.marketcap import Company, MarketCapQuote, get_providers
 from ..sources.marketcap import yahoo as yahoo_source
 
@@ -531,4 +533,51 @@ def marketcaps(
         log.error("market-cap providers degraded: %s", "; ".join(s.degraded))
         if standalone:
             raise SystemExit(1)
+    return s
+
+
+# ── short interest ─────────────────────────────────────────────────────────
+@dataclass
+class ShortSummary:
+    ok: bool = True
+    issuers: int = 0       # rows in FI's file
+    matched: int = 0       # of those, LEIs we have a company for (aliases folded)
+    error: str | None = None
+
+
+def short_interest(
+    conn: sqlite3.Connection, *, fetch: Callable[[], bytes] | None = None,
+) -> ShortSummary:
+    """Snapshot FI's per-issuer short interest for today.
+
+    A same-day re-fetch replaces that day's snapshot. A network or format error
+    writes nothing and keeps the previous snapshot: the read layer then stops
+    shipping it once it is older than ``config.SHORT_MAX_AGE_DAYS``.
+    """
+    s = ShortSummary()
+    try:
+        rows = fi_short.parse_aggregate((fetch or fi_short.fetch_aggregate)())
+    except Exception as exc:  # noqa: BLE001 — refdata never blocks the build
+        log.warning("short interest fetch failed: %s", exc)
+        return ShortSummary(ok=False, error=f"{type(exc).__name__}: {exc}")
+
+    day = config.today().isoformat()
+    with immediate(conn):
+        conn.execute("DELETE FROM short_interest WHERE fetched_on = ?", (day,))
+        conn.execute(
+            "INSERT INTO short_fetch (fetched_on, fetched_at, n_rows) VALUES (?,?,?) "
+            "ON CONFLICT(fetched_on) DO UPDATE SET fetched_at=excluded.fetched_at, "
+            "n_rows=excluded.n_rows",
+            (day, config.now_local_iso(), len(rows)),
+        )
+        # FI could list one LEI twice; the later row wins rather than failing
+        conn.executemany(
+            "INSERT OR REPLACE INTO short_interest "
+            "(lei, fetched_on, issuer_name, short_pct, position_date) VALUES (?,?,?,?,?)",
+            [(r.lei, day, r.issuer_name, r.short_pct, r.position_date) for r in rows],
+        )
+    s.issuers = len(rows)
+    s.matched = conn.execute(
+        "SELECT COUNT(*) FROM short_interest_current s JOIN company c ON c.lei = s.lei"
+    ).fetchone()[0]
     return s
