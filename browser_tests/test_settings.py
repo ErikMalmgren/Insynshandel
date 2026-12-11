@@ -223,7 +223,7 @@ def test_a_broken_saved_value_falls_back(chat, api, page):
 
 
 def test_the_company_page_goes_with_the_first_question(chat, api):
-    chat.start(f"/company.html?lei={VOLVO}").ask("Hello")
+    chat.start(f"/company/{VOLVO}/").ask("Hello")
     first = api.requests[0]["messages"][0]["content"]
     assert len(first) == 2 and first[1] == {"type": "text", "text": "Hello"}
     block = first[0]["text"]
@@ -302,14 +302,14 @@ def test_no_page_on_the_about_page(chat, api, page):
 
 
 def test_the_settings_show_what_the_page_would_send(chat, page):
-    chat.start(f"/company.html?lei={VOLVO}")
+    chat.start(f"/company/{VOLVO}/")
     open_settings(chat)
     expect(page.locator("#claude-chat").get_by_text(re.compile(
         r"^Now: the company page for AB Volvo, ≈ [\d,]+ tokens\.$"))).to_be_visible()
 
 
 def test_the_page_turned_off(chat, api, page):
-    chat.start(f"/company.html?lei={VOLVO}")
+    chat.start(f"/company/{VOLVO}/")
     open_settings(chat)
     page.get_by_label("Send what this page shows with your questions").uncheck()
     save(chat)
@@ -327,7 +327,7 @@ def test_an_unreadable_page_is_left_out(chat, api, page):
 
 def test_stop_while_the_page_is_read_sends_nothing(chat, api, page):
     page.route("**/data/company/*.json", lambda route: None)     # never answered
-    chat.goto(f"/company.html?lei={VOLVO}", {"greeting": ""}).open().enter_key()
+    chat.goto(f"/company/{VOLVO}/", {"greeting": ""}).open().enter_key()
     chat.send("Hello")
     chat.stop_button.click()
     chat.idle()
@@ -346,7 +346,7 @@ def test_not_on_the_key_screen(chat, page):
 @pytest.mark.parametrize("context_args", [
     {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}])
 def test_settings_at_phone_width(chat, page, context_args):
-    chat.start(f"/company.html?lei={VOLVO}")
+    chat.start(f"/company/{VOLVO}/")
     open_settings(chat)
     choices = page.locator("#claude-chat .choices")
     assert choices.evaluate("n => n.scrollWidth <= n.clientWidth")

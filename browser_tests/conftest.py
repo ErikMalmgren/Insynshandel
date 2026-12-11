@@ -3,7 +3,9 @@ installs a browser:
 
     uv run --group browser pytest browser_tests
 
-`frontend/` is served as it ships, with fixture JSON under /data. The Anthropic
+`frontend/` is served as it ships, with the pages `insyn export-pages` renders
+from the fixture JSON copied over it, as the ingest workflow assembles the
+site, and the fixture JSON itself under /data. The Anthropic
 API is mocked at the network layer, so the pages' own CSP applies: nothing here
 may set bypass_csp. Every test fails on a CSP violation or an uncaught error.
 """
@@ -13,6 +15,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import shutil
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,6 +25,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import sitedata
 from playwright.sync_api import Page, Route, expect, sync_playwright
+
+from insynshandel import export_pages
 
 ROOT = Path(__file__).resolve().parent.parent
 API = "https://api.anthropic.com"
@@ -75,11 +80,26 @@ class _Handler(SimpleHTTPRequestHandler):
         pass
 
 
+def _assemble(tmp: Path) -> Path:
+    """frontend/, then the generated pages over it — the workflow's
+    "Assemble site" step, less the JSON, which the handler serves."""
+    data = tmp / "data"
+    for name, body in sitedata.FILES.items():
+        (data / name).parent.mkdir(parents=True, exist_ok=True)
+        (data / name).write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    export_pages.export(data, ROOT / "frontend", tmp / "pages")
+    root = tmp / "site"
+    shutil.copytree(ROOT / "frontend", root)
+    shutil.copytree(tmp / "pages", root, dirs_exist_ok=True)
+    return root
+
+
 @pytest.fixture(scope="session")
-def site():
+def site(tmp_path_factory):
     _Handler.data = sitedata.FILES
+    root = _assemble(tmp_path_factory.mktemp("site"))
     server = ThreadingHTTPServer(
-        ("127.0.0.1", 0), functools.partial(_Handler, directory=str(ROOT / "frontend")))
+        ("127.0.0.1", 0), functools.partial(_Handler, directory=str(root)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}"
     server.shutdown()

@@ -1,0 +1,9 @@
+# The pages are for everyone; the JSON behind them is not for search
+# indexes. It names the insiders behind every filing, and FI files some
+# reports under an insider's own LEI, so even an "issuer" can be a person.
+# A crawler gets what `insyn export-pages` writes into the HTML: company data,
+# no names, and only companies that are surely listed issuers.
+User-agent: *
+Disallow: /data/
+
+Sitemap: https://insyn.malmgren.dev/sitemap.xml

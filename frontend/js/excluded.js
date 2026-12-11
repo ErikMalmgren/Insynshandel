@@ -6,7 +6,7 @@
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, dashCell, moneyCell, mcapCell }
-    from './insyn.js?v=7';
+    from './insyn.js?v=8';
 
 /* The ordered filter, first rule first — aggregate.EXCLUDE_REASONS — with
  * what each one means for a reader. */
@@ -83,7 +83,7 @@ function suspectRow(o) {
         ? ` · ${LABEL[o.exclude_reason] || o.exclude_reason}` : '';
     return el('tr', {}, [
         el('td', { class: 'col-name' },
-            el('a', { href: `company.html?lei=${encodeURIComponent(o.lei)}`, text: o.name })),
+            el('a', { href: url.companyPage(o.lei), text: o.name })),
         el('td', { text: o.transaction_date }),
         el('td', { text: o.nature }),
         el('td', { class: 'opt', text: o.instrument_type || '—' }),

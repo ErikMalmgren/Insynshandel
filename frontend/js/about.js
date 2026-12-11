@@ -6,7 +6,7 @@
  * a fetch fails.
  */
 
-import { url, getJSON, fmt, el, clear, setStatus, stamp } from './insyn.js?v=7';
+import { url, getJSON, fmt, el, clear, setStatus, stamp } from './insyn.js?v=8';
 
 const statusNode = document.getElementById('status');
 const coverageNode = document.getElementById('coverage');
@@ -32,7 +32,7 @@ function facts(m) {
     row('Market caps', `${fmt.int(m.market_caps_known)} issuers have one`);
     row('Currencies', m.currencies.join(' '));
     row('Verification', el('a', {
-        href: 'excluded.html',
+        href: '/excluded.html',
         text: `${fmt.int(m.verification.ok || 0)} ok · `
             + `${fmt.int(m.verification.unverifiable || 0)} unverifiable · `
             + `${fmt.int(m.verification.outlier || 0)} outlier`,

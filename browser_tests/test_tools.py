@@ -53,7 +53,7 @@ def test_volvo_end_to_end(chat, api, page):
     expect(chat.lookups.nth(1)).to_contain_text(
         "Looked up AB Volvo transactions, 2026-11-01 to 2026-12-01: 3 rows")
     link = chat.lookups.nth(1).locator("a")
-    expect(link).to_have_attribute("href", f"/company.html?lei={VOLVO}")
+    expect(link).to_have_attribute("href", f"/company/{VOLVO}/")
     expect(link).to_have_attribute("target", "_blank")
 
     assert len(api.requests) == 3

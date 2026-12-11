@@ -8,7 +8,7 @@
  * loaded issue no request.
  */
 
-import { url, getJSON, fmt, el, clear, setStatus, dashCell, moneyCell } from './insyn.js?v=7';
+import { url, getJSON, fmt, el, clear, setStatus, dashCell, moneyCell } from './insyn.js?v=8';
 
 const PRESETS = [
     ['7d',   '7 days'],
@@ -209,7 +209,7 @@ function txRow(r) {
         el('td', { class: 'feed-co' },
             lei
                 ? el('a', {
-                    href: `company.html?lei=${encodeURIComponent(lei)}`,
+                    href: url.companyPage(lei),
                     text: name,
                     title: r[F.issuer_name] === name ? null : `filed as ${r[F.issuer_name]}`,
                 })

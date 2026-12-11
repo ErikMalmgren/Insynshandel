@@ -21,7 +21,7 @@
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, moneyCell, mcapCell, pctCell, dashCell,
-    shortCell, tickerMatches } from './insyn.js?v=7';
+    shortCell, tickerMatches } from './insyn.js?v=8';
 
 const PRESETS = [
     ['7d',   '7 days'],
@@ -347,6 +347,8 @@ async function load() {
 /* ---------- the table ---------- */
 
 function buildHead() {
+    /* the static head export-pages wrote for crawlers, if any */
+    clear(theadRow);
     for (const col of COLUMNS) {
         const button = el('button', { type: 'button', text: col.label, title: col.title || null });
         button.addEventListener('click', () => sortBy(col));
@@ -424,7 +426,7 @@ function cell(entry, col) {
         case 'company':
             return el('td', { class: col.cls },
                 el('a', {
-                    href: `company.html?lei=${encodeURIComponent(entry.lei)}`,
+                    href: url.companyPage(entry.lei),
                     text: entry.name,
                     title: entry.name === entry.fullName ? null : entry.fullName,
                 }),
@@ -727,6 +729,12 @@ async function init() {
     try {
         meta = await metaP;
     } catch (err) {
+        /* A crawler lands here: robots.txt keeps it out of /data/, and the
+         * landing rows export-pages wrote are what it is meant to read. */
+        if (!entries && tbody.hasAttribute('data-prerendered')) {
+            setStatus(statusNode, 'ready', '');
+            return;
+        }
         setStatus(statusNode, 'error', entries
             ? `Could not load the filters: ${err.message}`
             : `Could not load the leaderboard: ${err.message}`);

@@ -2,7 +2,7 @@
 
 Implemented: ``db migrate``, ``ingest {backfill,recent,gaps}``, ``normalize``,
 ``refdata {fx,figi,marketcaps,shorts}``, ``aggregate``, ``build``, ``export-static``,
-``doctor``.
+``export-pages``, ``doctor``.
 """
 
 from __future__ import annotations
@@ -437,6 +437,17 @@ def _cmd_export_static(args: argparse.Namespace) -> int:
     return 1 if s.warnings else 0
 
 
+def _cmd_export_pages(args: argparse.Namespace) -> int:
+    from . import export_pages
+
+    s = export_pages.export(args.data, args.frontend, args.out)
+    print(f"export-pages: {s.files} files -> {s.out_dir}/  "
+          f"[{s.companies} company pages, {s.indexable} in the sitemap]")
+    for w in s.warnings:
+        print(f"  !! {w}")
+    return 1 if s.warnings else 0
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     from . import doctor
 
@@ -487,6 +498,15 @@ def build_parser() -> argparse.ArgumentParser:
     es = sub.add_parser("export-static", help="dump the read layer to static JSON")
     es.add_argument("--out", default="dist", help="output directory (default: dist/)")
 
+    ep = sub.add_parser("export-pages",
+                        help="render static HTML for search engines from the exported JSON")
+    ep.add_argument("--data", default="dist", help="export-static's output (default: dist/)")
+    ep.add_argument("--frontend", default="frontend",
+                    help="the page templates (default: frontend/)")
+    ep.add_argument("--out", default="pages",
+                    help="output directory, replaced (default: pages/). Copied over the "
+                         "frontend when the site is assembled")
+
     doc = sub.add_parser("doctor", help="run acceptance checks")
     doc.add_argument("--network", action="store_true",
                      help="also run the live single-window fetch checks")
@@ -510,6 +530,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_build(args)
     if args.command == "export-static":
         return _cmd_export_static(args)
+    if args.command == "export-pages":
+        return _cmd_export_pages(args)
     if args.command == "doctor":
         return _cmd_doctor(args)
     return 2

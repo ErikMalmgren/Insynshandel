@@ -2,7 +2,8 @@
 # The static-only deployment path (free: no server, no VPS).
 #
 #   Job `ingest`: restore the DB from the rolling `db-latest` release → fetch →
-#   build → export → doctor → re-upload the DB → assemble `site/`.
+#   build → export → doctor → static pages → re-upload the DB → assemble
+#   `site/`.
 #   Job `deploy`: publish `site/` to this repo's Pages (insyn.malmgren.dev).
 #
 #   Clock: the Cloudflare Worker `insyn-scheduler` (Europe/Stockholm time)
@@ -187,6 +188,15 @@ jobs:
         if: steps.decide.outputs.publish == 'true'
         run: uv run insyn doctor
 
+      # 5b. Static HTML for search engines, from the JSON just checked: a page
+      #     per company at /company/{lei}/, the company index's links, the
+      #     leaderboard's first paint and sitemap.xml. Fatal like doctor: a
+      #     template that no longer matches fails here, not silently on
+      #     Google. Into its own directory — export-static rmtree's dist/.
+      - name: Export pages
+        if: steps.decide.outputs.publish == 'true'
+        run: uv run insyn export-pages --data dist --frontend frontend --out pages
+
       # 6a. Re-upload the DB as the rolling release asset, zstd-compressed:
       #     ~160 MB raw, ~40 MB compressed — every run downloads it, quiet
       #     ticks included.
@@ -199,14 +209,17 @@ jobs:
           gh release upload db-latest data/insynshandel.db.zst --clobber
 
       # 6b. Assemble the site: frontend at the root, JSON under data/
-      #     (`API_BASE = './data'`). Never export into frontend/ or copy the
-      #     frontend into dist/ — export_static rmtree's its --out directory.
+      #     (`API_BASE = '/data'`), then the generated pages over the
+      #     frontend — pages/index.html and pages/company.html replace the
+      #     bare templates. Never export into frontend/ or copy the frontend
+      #     into dist/ — export_static rmtree's its --out directory.
       - name: Assemble site
         if: steps.decide.outputs.publish == 'true'
         run: |
           mkdir -p site/data
           cp -r frontend/. site/
           cp -r dist/.     site/data/
+          cp -r pages/.    site/
 
       - uses: actions/upload-pages-artifact@v4
         id: pages-artifact

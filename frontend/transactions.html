@@ -6,17 +6,22 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.anthropic.com; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="dark light">
-<title>transactions — insyn.malmgren.dev</title>
-<meta name="description" content="Every insider transaction filed with Finansinspektionen, newest first, searchable by company, person and position.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230d1117'/%3E%3Ctext x='1.5' y='12.5' font-family='monospace' font-size='13' fill='%237ee787'%3E%3E%3C/text%3E%3C/svg%3E">
+<title>Senaste insynshandeln – alla insynsaffärer från FI</title>
+<meta name="description" content="Varje insynsaffär som rapporterats till Finansinspektionen, senaste först: köp, försäljningar, tilldelningar och mer, sökbart per bolag.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="canonical" href="https://insyn.malmgren.dev/transactions.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Insynshandel">
+<meta property="og:title" content="Senaste insynshandeln – alla insynsaffärer från FI">
+<meta property="og:description" content="Varje insynsaffär som rapporterats till Finansinspektionen, senaste först: köp, försäljningar, tilldelningar och mer, sökbart per bolag.">
+<meta property="og:url" content="https://insyn.malmgren.dev/transactions.html">
 <link rel="stylesheet" href="/css/insyn.css?v=7">
 <!-- fetched alongside the page script, not after it: every page script imports it -->
-<link rel="modulepreload" href="/js/insyn.js?v=7">
-<script type="module" src="/js/transactions.js?v=7"></script>
+<link rel="modulepreload" href="/js/insyn.js?v=8">
+<script type="module" src="/js/transactions.js?v=8"></script>
 <!-- the chat widget: config, then lookups, then the widget -->
-<script defer src="/js/chat-config.js?v=5"></script>
-<script defer src="/js/chat-tools.js?v=5"></script>
+<script defer src="/js/chat-config.js?v=6"></script>
+<script defer src="/js/chat-tools.js?v=6"></script>
 <script defer src="/js/claude-chat.js?v=3"></script>
 </head>
 <body>

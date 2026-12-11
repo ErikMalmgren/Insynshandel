@@ -2,14 +2,15 @@
 
 /* ---------- where the data comes from ----------
  *
- * Static JSON next to the pages, under window.API_BASE (default './data',
- * which is where the ingest workflow's assemble step puts the export). The
+ * Static JSON next to the pages, under window.API_BASE (default '/data',
+ * which is where the ingest workflow's assemble step puts the export).
+ * Root-absolute: a company page sits two levels down, at /company/{lei}/. The
  * file layout is mapped here, once, so every caller asks for a resource rather
  * than building a path.
  */
 
 const API_BASE = (typeof window !== 'undefined' && typeof window.API_BASE === 'string'
-    && window.API_BASE) || './data';
+    && window.API_BASE) || '/data';
 
 const q = encodeURIComponent;
 
@@ -28,6 +29,9 @@ export const url = {
     /* the register-wide transaction list, a file per transaction month */
     txIndex:     ()    => `${API_BASE}/tx-index.json`,
     txMonth:     (m)   => `${API_BASE}/tx/${q(m)}.json`,
+    /* a page, not data: one company's own URL. export-pages writes a static
+     * page there for every company; company.html?lei= only redirects to it. */
+    companyPage: (lei) => `/company/${q(lei)}/`,
 };
 
 /* ---------- fetching ----------
@@ -209,6 +213,12 @@ export function stamp(iso) {
 
 export function param(name) {
     return new URLSearchParams(window.location.search).get(name);
+}
+
+/* The LEI of a company page's URL, /company/{lei}/; null anywhere else. */
+export function leiFromPath() {
+    const m = /^\/company\/([A-Za-z0-9]{18,20})\/(?:index\.html)?$/.exec(window.location.pathname);
+    return m ? m[1] : null;
 }
 
 /* Tickers render with the share class dash-separated (TELE2-B), but people

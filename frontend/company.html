@@ -6,17 +6,17 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.anthropic.com; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="dark light">
-<title>company — insyn.malmgren.dev</title>
-<meta name="description" content="One company's insider trading: totals per period, the names it has been filed under, and every transaction reported against it.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230d1117'/%3E%3Ctext x='1.5' y='12.5' font-family='monospace' font-size='13' fill='%237ee787'%3E%3E%3C/text%3E%3C/svg%3E">
+<title>Alla bolag – insynshandel per bolag | Insynshandel</title>
+<meta name="description" content="Alla bolag i Finansinspektionens insynsregister: insiderköp, försäljningar och blankning per bolag, med varje rapporterad affär.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="canonical" href="https://insyn.malmgren.dev/company.html">
 <link rel="stylesheet" href="/css/insyn.css?v=7">
 <!-- fetched alongside the page script, not after it: every page script imports it -->
-<link rel="modulepreload" href="/js/insyn.js?v=7">
-<script type="module" src="/js/company.js?v=8"></script>
+<link rel="modulepreload" href="/js/insyn.js?v=8">
+<script type="module" src="/js/company.js?v=9"></script>
 <!-- the chat widget: config, then lookups, then the widget -->
-<script defer src="/js/chat-config.js?v=5"></script>
-<script defer src="/js/chat-tools.js?v=5"></script>
+<script defer src="/js/chat-config.js?v=6"></script>
+<script defer src="/js/chat-tools.js?v=6"></script>
 <script defer src="/js/claude-chat.js?v=3"></script>
 </head>
 <body>
@@ -35,7 +35,9 @@
 
 <p class="status" id="status" role="status" data-state="loading">Loading…</p>
 
-<!-- ?lei= renders here; no query renders the picker below instead. -->
+<!-- /company/{lei}/ renders here; company.html renders the picker below instead.
+     `insyn export-pages` fills both in for crawlers: a company page's facts,
+     periods and latest trades, and the picker's list. -->
 <div id="detail"></div>
 
 <div id="picker" hidden>

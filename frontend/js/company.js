@@ -1,12 +1,19 @@
-/* company.js — company.html.
+/* company.js — company.html and every /company/{lei}/ page.
  *
- * Two modes: `?lei=` renders one company, no query renders a picker over
+ * /company/{lei}/ renders one company; company.html renders a picker over
  * companies.json so the nav link has somewhere to land. The picker filters on
- * company name and ticker.
+ * company name and ticker. company.html?lei= is the old address of a company
+ * page and only redirects to the new one.
+ *
+ * Both are prerendered by `insyn export-pages` for crawlers: a company page
+ * already holds its facts, periods and latest counted trades (no names), and
+ * a Swedish title this script leaves alone. #detail is replaced only once the
+ * company's JSON has arrived; if it never does — robots.txt keeps crawlers out
+ * of /data/ — the static page stands as it is. Likewise the picker's list.
  */
 
 import { url, getJSON, fmt, el, clear, setStatus, moneyCell, dashCell, stamp, param,
-    tickerMatches } from './insyn.js?v=7';
+    leiFromPath, tickerMatches } from './insyn.js?v=8';
 
 const FI_SHORT_ISSUER = 'https://www.fi.se/sv/vara-register/fis-marknadsregister/blankning/register/Emittent?id=';
 
@@ -26,6 +33,8 @@ const statusNode = document.getElementById('status');
 const detailNode = document.getElementById('detail');
 const pickerNode = document.getElementById('picker');
 const headingNode = document.getElementById('heading');
+/* export-pages' static block: present on every generated company page */
+const prerendered = detailNode.hasAttribute('data-prerendered');
 
 function section(title, ...children) {
     return el('section', {}, el('h2', { class: 'section-head', text: title }), ...children);
@@ -60,7 +69,6 @@ function wireBack(fallback) {
 
 async function renderPicker() {
     headingNode.textContent = 'companies';
-    document.title = 'companies — insyn.malmgren.dev';
     wireBack('/');
     pickerNode.hidden = false;
     setStatus(statusNode, 'loading', 'Loading the company index…');
@@ -69,6 +77,12 @@ async function renderPicker() {
     try {
         index = await getJSON(url.companies());
     } catch (err) {
+        /* export-pages' list of the indexed companies stands — what a
+         * crawler, kept out of /data/, is meant to read */
+        if (document.getElementById('company-list').hasAttribute('data-prerendered')) {
+            setStatus(statusNode, 'ready', '');
+            return;
+        }
         setStatus(statusNode, 'error', `Could not load the company index: ${err.message}`);
         return;
     }
@@ -94,7 +108,7 @@ async function renderPicker() {
         const frag = document.createDocumentFragment();
         for (const c of rows) {
             frag.append(el('li', {},
-                el('a', { href: `company.html?lei=${encodeURIComponent(c.lei)}`, text: c.name }),
+                el('a', { href: url.companyPage(c.lei), text: c.name }),
                 c.ticker ? el('span', { class: 'muted', text: ` ${c.ticker}` }) : null,
                 el('span', { class: 'muted', text: ` ${c.lei}` })));
         }
@@ -140,7 +154,7 @@ function unverifiableHelp(c) {
         el('p', {},
             'Its transactions are still counted. Only the check that no single trade is worth '
             + 'more than the whole company is skipped. ',
-            el('a', { href: 'about.html#unverifiable', text: 'More on the about page' }),
+            el('a', { href: '/about.html#unverifiable', text: 'More on the about page' }),
             '.'));
 }
 
@@ -648,30 +662,34 @@ function transactionList(c) {
 }
 
 async function renderCompany(lei) {
-    wireBack('company.html');
-    setStatus(statusNode, 'loading', `Loading ${lei}…`);
+    wireBack('/company.html');
+    if (!prerendered) setStatus(statusNode, 'loading', `Loading ${lei}…`);
     let c;
     try {
         c = await getJSON(url.company(lei));
     } catch (err) {
+        /* The static page already says everything a reader without the
+         * names needs. */
+        if (prerendered) return;
         headingNode.textContent = 'unknown company';
         setStatus(statusNode, 'error',
             `No company with LEI ${lei} (${err.message}).`);
         detailNode.append(el('p', {},
             'Check the LEI, or ',
-            el('a', { href: 'company.html', text: 'browse the company index' }),
+            el('a', { href: '/company.html', text: 'browse the company index' }),
             '.'));
         return;
     }
 
     setStatus(statusNode, 'ready', '');
     headingNode.textContent = c.name;
-    document.title = `${c.name} — insyn.malmgren.dev`;
+    /* A generated page carries the Swedish title search results show. */
+    if (!prerendered) document.title = `${c.name} — insyn.malmgren.dev`;
 
     const list = transactionList(c);
-    /* variants() is null for a single-name issuer, and append() would print
-     * that as the text "null". */
-    detailNode.append(...[
+    /* variants() is null for a single-name issuer, and replaceChildren()
+     * would print that as the text "null". */
+    detailNode.replaceChildren(...[
         facts(c),
         variants(c, list.pickVariant),
         periods(c),
@@ -680,9 +698,17 @@ async function renderCompany(lei) {
     ].filter(Boolean));
 }
 
-const lei = param('lei');
-if (lei) {
-    renderCompany(lei);
+/* An LEI in the old query form moves to the company's own page; anything
+ * that is no LEI at all still gets its "unknown company" answer here. */
+const LEI_RE = /^[A-Za-z0-9]{18,20}$/;
+const pathLei = leiFromPath();
+const queryLei = param('lei');
+if (pathLei) {
+    renderCompany(pathLei);
+} else if (queryLei && LEI_RE.test(queryLei)) {
+    window.location.replace(url.companyPage(queryLei));
+} else if (queryLei) {
+    renderCompany(queryLei);
 } else {
     renderPicker();
 }

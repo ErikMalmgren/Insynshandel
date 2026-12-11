@@ -20,7 +20,7 @@
 
     /* The same URL the page scripts import, so it is the same module and the
      * same cache. Bump it with theirs. */
-    const site = () => import('/js/insyn.js?v=7');
+    const site = () => import('/js/insyn.js?v=8');
 
     const MAX_ROWS = 60;
     const MAX_CHARS = 18000;        // under claude-chat.js's maxToolChars
@@ -202,7 +202,7 @@
             const c = await companyFile(() => getJSON(url.company(code)), code);
             return {
                 label: `Looked up totals for ${c.name}`,
-                href: `/company.html?lei=${code}`,
+                href: `/company/${code}/`,
                 content: {
                     lei: code,
                     name: c.name,
@@ -253,7 +253,7 @@
             ]);
             return {
                 label: `Looked up ${name} transactions, ${from} to ${to}: ${rowsText(rows.length)}`,
-                href: `/company.html?lei=${code}`,
+                href: `/company/${code}/`,
                 content: table(
                     ['transaction_date', 'person', 'position', 'nature', 'direction', 'instrument_type',
                         'instrument', 'volume', 'price', 'currency', 'value_sek',
@@ -670,11 +670,10 @@
         return { label: 'the page of rows not counted', text: lines.join('\n') };
     }
 
-    async function companyPage(q) {
-        if (!q.get('lei')) {
+    async function companyPage(code) {
+        if (!code) {
             return { label: 'the company index', text: 'The visitor has the company index open: a searchable list of every company.' };
         }
-        const code = lei(q.get('lei'));
         const totals = await companyTotals.run({ lei: code });
         return {
             label: `the company page for ${totals.content.name}`,
@@ -685,6 +684,9 @@
 
     config.pageContext = async () => {
         const q = new URLSearchParams(window.location.search);
+        /* a company's own page, /company/{lei}/ — see insyn.js leiFromPath */
+        const page = /^\/company\/([A-Za-z0-9]{18,20})\/(?:index\.html)?$/.exec(window.location.pathname);
+        if (page) return companyPage(lei(page[1]));
         switch (window.location.pathname) {
         case '/':
         case '/index.html':
@@ -694,7 +696,7 @@
         case '/excluded.html':
             return excludedPage(q);
         case '/company.html':
-            return companyPage(q);
+            return companyPage(q.get('lei') ? lei(q.get('lei')) : null);
         default:
             return null;
         }

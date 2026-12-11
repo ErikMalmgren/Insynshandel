@@ -27,6 +27,8 @@ FI marknadssok ──► ingest ──► raw_transaction   (append-only, source
                               aggregate ──► agg_company_period
                                    │
                            export-static ──► dist/*.json ──► frontend/ (Pages)
+                                   │
+                           export-pages  ──► pages/*.html (static HTML for search engines)
 ```
 
 | Stage | What it does |
@@ -36,6 +38,7 @@ FI marknadssok ──► ingest ──► raw_transaction   (append-only, source
 | `refdata` | FX rates from the Riksbank, ISIN → ticker from OpenFIGI (Nasdaq Stockholm, First North, Spotlight or NGM listing), ISIN → Yahoo symbol from Yahoo's search, market caps from Yahoo — one batch request through yahooquery, yfinance per symbol for whatever it missed, then a manual CSV. Short interest from FI's short-selling register (one snapshot a day). |
 | `aggregate` | Classifies every row (counted, or excluded with a reason), then sums buys and sells per company for the `7d`, `30d`, `90d`, `365d`, `ytd` and `all` windows. |
 | `export-static` | Writes the JSON the frontend reads. The leaderboard gets every row with a sound SEK value, of every nature, and aggregates it in the browser. |
+| `export-pages` | Renders static HTML from that JSON so search engines can read the site: a page per company at `/company/{LEI}/` with a Swedish title and description, the company index's links, the leaderboard's first paint, and `sitemap.xml`. No insider names: only companies with a counted trade, a ticker and their own primary ISIN are indexed, and `robots.txt` keeps crawlers out of `/data/`. |
 
 `insyn build` runs normalize → refdata → aggregate in that order.
 
@@ -167,21 +170,23 @@ uv run insyn build
 
 ### Previewing the site
 
-The frontend reads its JSON from `./data` next to the pages. Assemble the site
-the same way the workflow does:
+The frontend reads its JSON from `/data`. Assemble the site the same way the
+workflow does:
 
 ```bash
 uv run insyn export-static --out dist
+uv run insyn export-pages --data dist --frontend frontend --out pages
 mkdir -p site/data
 cp -r frontend/. site/
 cp -r dist/. site/data/
+cp -r pages/. site/
 python -m http.server -d site 8000
 ```
 
 Then open <http://localhost:8000>.
 
 > **Never point `--out` at `frontend/` or any directory you care about.**
-> `export-static` deletes its output directory before writing.
+> `export-static` and `export-pages` delete their output directory before writing.
 
 The export contains:
 
@@ -220,6 +225,7 @@ All commands run as `uv run insyn …`.
 | `aggregate` | Classify rows and rebuild the per-company aggregates. |
 | `build [--fx-backfill] [--figi-limit N] [--no-figi] [--no-marketcaps] [--quiet]` | `normalize` → `refdata` → `aggregate`. |
 | `export-static [--out DIR]` | Write the static JSON (default `dist/`). |
+| `export-pages [--data DIR] [--frontend DIR] [--out DIR]` | Render the static HTML for search engines from the JSON (defaults `dist/`, `frontend/`, `pages/`). Exits non-zero when a company file is missing; a template that no longer matches raises. |
 | `doctor [--network]` | Acceptance checks. Exits non-zero on failure. `--network` also re-fetches a few frozen FI windows and checks the exact row counts. |
 
 ## Configuration
@@ -252,7 +258,8 @@ GitHub Pages.
 - [`ingest.yml`](.github/workflows/ingest.yml) runs every 15 minutes
   06:00–20:00 CET on weekdays (`ingest recent --days 7`) and nightly
   (`ingest gaps` plus a 90-day re-scan). Each run restores the database from
-  the `db-latest` release, then runs `build`, `export-static` and `doctor`. It
+  the `db-latest` release, then runs `build`, `export-static`, `doctor` and
+  `export-pages`. It
   then re-uploads the database and deploys the site to Pages. A failing
   `doctor` stops the deploy. Every run also reads FI's short-selling register
   (`refdata shorts`). A daytime run stops after these fetches when they found
@@ -288,6 +295,7 @@ src/insynshandel/
   reads.py            read layer used by the export
   schemas.py          Pydantic models for the exported JSON
   export_static.py    writes dist/
+  export_pages.py     writes pages/: static HTML and sitemap.xml for crawlers
   doctor.py           acceptance checks
 frontend/             static HTML/CSS/JS site
 data/seed/            committed reference CSVs

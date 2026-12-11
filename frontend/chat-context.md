@@ -21,7 +21,7 @@ insider dealing in the criminal sense, which the data says nothing about.
   dates, a company filter, and filters for transaction type, instrument and position. Its Δ price
   column compares today's share price with the average price insiders paid in the chosen range.
 - `/transactions.html` lists every filed transaction, newest first, searchable.
-- `/company.html` is an index of companies. `/company.html?lei=LEI` is one company: totals per
+- `/company.html` is an index of companies. `/company/LEI/` is one company: totals per
   period, the names it has been filed under, and all its transactions, with excluded rows greyed
   and the reason given.
 - `/excluded.html` ("not counted") counts every excluded row by reason, and lists the rows whose
@@ -135,7 +135,7 @@ Every list has:
 
 Fields:
 
-- `lei`: the company. Pass it to the company lookups, and use it in `/company.html?lei=LEI`.
+- `lei`: the company. Pass it to the company lookups, and use it in `/company/LEI/`.
 - `from`, `to`: first and last transaction date covered, both inclusive.
 - `buy_value_sek`, `sell_value_sek`: total bought and sold, counted rows only.
 - `net_value_sek`: bought minus sold. Negative means insiders were net sellers.
